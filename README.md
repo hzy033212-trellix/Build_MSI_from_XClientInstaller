@@ -78,7 +78,8 @@ build\<BuildType>\
 ## What it does
 
 1. Finds VS 2022 via `vswhere` and loads `vcvars64.bat`
-2. `conan install -pr Windows-x86_64-<BuildType> <source> <channel>`
+2. `conan install --update -pr Windows-x86_64-<BuildType> <source> <channel>` (`--update` re-checks Artifactory so a stale
+   local cache can't ship older component binaries under the same `v50.4.0` tag)
 3. `cmake` configure with `OPTION_PRODSIGNING=OFF`. Production signing only works on Orbit, which is why
    `conan build` is not used.
 4. `cmake --build . --config <BuildType>` (builds xc-utility, actions.dll, runs WiX candle/light, signs)

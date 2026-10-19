@@ -154,7 +154,7 @@ try {
             if (-not (Test-Path 'conanbuildinfo.cmake')) { throw 'No previous conan install found; drop -SkipConanInstall.' }
         } else {
             Write-Step '1/4 conan install'
-            Invoke-Logged 'conan_install' "`"$ConanExe`" install -pr Windows-x86_64-$BuildType `"$SourcePath`" $Channel --json conan_install.json"
+            Invoke-Logged 'conan_install' "`"$ConanExe`" install --update -pr Windows-x86_64-$BuildType `"$SourcePath`" $Channel --json conan_install.json"
         }
 
         # -------------------------------------------------------------------

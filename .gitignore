@@ -1,1 +1,5 @@
 build/
+127.1.txt
+*.msi
+compare/
+build_run.log
