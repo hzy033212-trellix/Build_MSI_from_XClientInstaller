@@ -4,6 +4,7 @@
 
 .DESCRIPTION
     Runs the verified local build flow out-of-source:
+      0. (-Pull) Clone or fast-forward XClientInstaller from GitHub
       1. Load the VS 2022 x64 build environment (vcvars64.bat)
       2. conan install   (dependencies + payload staging)
       3. cmake configure (dev/test signing - production signing only works on Orbit)
@@ -14,6 +15,17 @@
 
 .PARAMETER SourcePath
     Path to the XClientInstaller source folder (contains conanfile.py).
+    Default: .\src\XClientInstaller next to this script (the clone managed by -Pull).
+
+.PARAMETER Pull
+    Before building, clone SourcePath from RepoUrl if it doesn't exist, or fetch and
+    fast-forward it to origin/<Branch>. Stops if tracked files have local changes.
+
+.PARAMETER RepoUrl
+    XClientInstaller git URL. Default: https://github.trellix.com/unified-agent/XClientInstaller.git
+
+.PARAMETER Branch
+    Branch to clone/pull. Default: develop.
 
 .PARAMETER BuildType
     RelWithDebInfo (default) or Debug.
@@ -34,14 +46,22 @@
     Path to conan.exe. Default: C:\venv3\Scripts\conan.exe, else conan on PATH.
 
 .EXAMPLE
+    .\build_msi.ps1 -Pull -Clean
+    Pulls the latest develop into .\src\XClientInstaller and does a full rebuild.
+.EXAMPLE
     .\build_msi.ps1 -SourcePath C:\Users\me\Desktop\XClientInstaller-develop
 .EXAMPLE
     .\build_msi.ps1 -SourcePath ..\XClientInstaller-develop -BuildType Debug -Clean
 #>
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory = $true)]
     [string]$SourcePath,
+
+    [switch]$Pull,
+
+    [string]$RepoUrl = 'https://github.trellix.com/unified-agent/XClientInstaller.git',
+
+    [string]$Branch = 'develop',
 
     [ValidateSet('RelWithDebInfo', 'Debug')]
     [string]$BuildType = 'RelWithDebInfo',
@@ -63,8 +83,41 @@ $startTime = Get-Date
 # ---------------------------------------------------------------------------
 # Paths
 # ---------------------------------------------------------------------------
-if (-not $BuildRoot) { $BuildRoot = Join-Path (Split-Path -Parent $MyInvocation.MyCommand.Path) 'build' }
+$scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+if (-not $BuildRoot) { $BuildRoot = Join-Path $scriptDir 'build' }
+if (-not $SourcePath) { $SourcePath = Join-Path $scriptDir 'src\XClientInstaller' }
+
+# Runs git and fails on non-zero exit (git writes progress to stderr, so don't treat that as an error).
+function Invoke-Git {
+    $ErrorActionPreference = 'Continue'
+    & git @args 2>&1 | ForEach-Object { "$_" }
+    if ($LASTEXITCODE -ne 0) { throw "git $($args -join ' ') failed with exit code $LASTEXITCODE" }
+}
+
+if ($Pull) {
+    if (-not (Get-Command git -ErrorAction SilentlyContinue)) { throw 'git not found on PATH (needed for -Pull).' }
+    if (-not (Test-Path $SourcePath)) {
+        Write-Host "Cloning $RepoUrl ($Branch) into $SourcePath"
+        Invoke-Git clone --branch $Branch $RepoUrl $SourcePath
+    } else {
+        if (-not (Test-Path (Join-Path $SourcePath '.git'))) {
+            throw "'$SourcePath' is not a git checkout, so -Pull can't update it. Remove it or pass a different -SourcePath."
+        }
+        # Only tracked files count: the build writes untracked ePO files into package\win.
+        $dirty = Invoke-Git -C $SourcePath status --porcelain --untracked-files=no
+        if ($dirty) { throw "Local changes in '$SourcePath'; commit or discard them before -Pull:`n$($dirty -join "`n")" }
+        Write-Host "Updating $SourcePath to origin/$Branch"
+        Invoke-Git -C $SourcePath fetch origin $Branch
+        Invoke-Git -C $SourcePath checkout $Branch
+        Invoke-Git -C $SourcePath merge --ff-only "origin/$Branch"
+    }
+}
+
+if (-not (Test-Path $SourcePath)) { throw "Source folder '$SourcePath' not found. Pass -SourcePath, or -Pull to clone it." }
 $SourcePath = (Resolve-Path $SourcePath).Path
+$sourceCommit = if (Test-Path (Join-Path $SourcePath '.git')) {
+    (& git -C $SourcePath log -1 --format='%h %ad %s' --date=short 2>$null) -join ''
+}
 if (-not (Test-Path (Join-Path $SourcePath 'conanfile.py'))) {
     throw "conanfile.py not found in '$SourcePath' - is this an XClientInstaller folder?"
 }
@@ -104,6 +157,7 @@ function Invoke-Logged([string]$Name, [string]$CommandLine) {
 try {
     Write-Step 'Settings'
     Write-Host "Source     : $SourcePath"
+    if ($sourceCommit) { Write-Host "Commit     : $sourceCommit" }
     Write-Host "Build dir  : $BuildDir"
     Write-Host "Build type : $BuildType"
     Write-Host "Channel    : $Channel"

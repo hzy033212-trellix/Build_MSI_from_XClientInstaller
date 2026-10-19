@@ -3,3 +3,4 @@ build/
 *.msi
 compare/
 build_run.log
+src/

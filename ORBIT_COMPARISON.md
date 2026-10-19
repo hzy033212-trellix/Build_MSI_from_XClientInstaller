@@ -68,5 +68,9 @@ The MSI table differences are only the version, ProductCode and PackageCode, the
 (`Version` and the uninstall log name in `UninstallString`), and the matching file and hash rows. The installer
 logic is identical: `CustomAction`, `InstallExecuteSequence` and UpgradeCode all match.
 
-To close the remaining real gap, replace the local XClientInstaller source with a fresh `git clone` of `develop` at
-`9c8a80c` or later, then rebuild.
+**Run 3: `build_msi.ps1 -Pull -Clean` from a fresh git clone (`develop` @ `9c8a80c`, same commit as Orbit 127):
+913 of 914 payload files are identical.** The only payload difference is `xc-utility.exe` (test signature and version 9999 vs
+production/PPL signature and version 127). The table differences are only the version, the product and package
+codes, and the version-stamped rows: the `File` row for `xc-utility.exe`, the `Version` registry values,
+`UninstallString` and `Upgrade`. The git checkout also fixed the line endings, so `licenses.txt` and
+`Trellix-XClient.man` now match byte for byte.

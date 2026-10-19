@@ -8,10 +8,11 @@ with all build files, outputs and logs kept under this repo's `build\` folder.
 From any Command Prompt (no VS prompt needed; the script loads the VS environment itself):
 ```cmd
 cd C:\path\to\Build_MSI_from_XClientInstaller
-build_msi.cmd -SourcePath C:\path\to\XClientInstaller-develop -Clean
+build_msi.cmd -Pull -Clean
 ```
-`-Clean` gives a fresh full run, including the dependency download (`conan install`). That makes it slower
-than the ~3-minute build alone.
+`-Pull` clones XClientInstaller `develop` into `src\XClientInstaller` (first run) or fast-forwards it to the
+latest `origin/develop`. `-Clean` gives a fresh full run, including the dependency download (`conan install`).
+That makes it slower than the ~3-minute build alone.
 
 **When it finishes** it prints `SUCCESS`, the MSI path, its SHA-256 and the elapsed time. Files are in `build\RelWithDebInfo\`:
 - `output\xclient_<ver>_x64.msi` is the installer (~69 MB), next to its `.sha256` and the three ePO files.
@@ -46,16 +47,21 @@ The script loads the VS x64 environment itself, so any prompt works.
 ## Usage
 
 ```cmd
+build_msi.cmd -Pull -Clean
 build_msi.cmd -SourcePath C:\Users\<you>\Desktop\XClientInstaller-develop
 ```
 or from PowerShell:
 ```powershell
+.\build_msi.ps1 -Pull
 .\build_msi.ps1 -SourcePath ..\XClientInstaller-develop
 ```
 
 | Parameter | Default | Description |
 |---|---|---|
-| `-SourcePath` | _(required)_ | XClientInstaller folder (contains `conanfile.py`) |
+| `-SourcePath` | `.\src\XClientInstaller` | XClientInstaller folder (contains `conanfile.py`) |
+| `-Pull` | off | Clone `-SourcePath` if missing, else fetch and fast-forward it to `origin/<Branch>`. Stops if tracked files have local changes or the folder isn't a git checkout. |
+| `-RepoUrl` | `https://github.trellix.com/unified-agent/XClientInstaller.git` | Repo to clone (HTTPS; SSH isn't set up on this machine) |
+| `-Branch` | `develop` | Branch to clone/pull |
 | `-BuildType` | `RelWithDebInfo` | `RelWithDebInfo` or `Debug` |
 | `-Channel` | `UnifiedAgent/production` | Conan user/channel (v50.4.0 deps are not on `develop`) |
 | `-BuildRoot` | `.\build` | Root build folder |
@@ -77,6 +83,8 @@ build\<BuildType>\
 
 ## What it does
 
+0. With `-Pull`: `git clone` / `git fetch` + `git merge --ff-only origin/<Branch>` in the source folder, and prints
+   the commit it builds
 1. Finds VS 2022 via `vswhere` and loads `vcvars64.bat`
 2. `conan install --update -pr Windows-x86_64-<BuildType> <source> <channel>` (`--update` re-checks Artifactory so a stale
    local cache can't ship older component binaries under the same `v50.4.0` tag)
