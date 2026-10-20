@@ -93,6 +93,28 @@ build\<BuildType>\
 4. `cmake --build . --config <BuildType>` (builds xc-utility, actions.dll, runs WiX candle/light, signs)
 5. Verifies the Authenticode signature, copies the MSI + SHA-256 + ePO inputs to `output\`
 
+## Fake-MA MSI and end-to-end test
+
+Build an MSI whose `mxAgent.dll` comes from an XClient build linked against the fake MA SDK (win_razor's
+`tools\xclient_fake_ma_build`), versioned to match the real build it pairs with:
+```cmd
+build_msi.cmd -Pull -Clean -XClientBinaries C:\razor-ci\xclient_fake_ma\build\install -BuildNumber 127
+```
+Output: `build\RelWithDebInfo-fakema\output\xclient_fakema_50.4.0.127_x64.msi`. Only the binaries that link the fake
+are replaced; everything else stays production-signed. The fake build's XClient commit must match the
+`XClientBinaries` package's.
+
+Test it on a host **without MA** (Administrator prompt, `ARTIFACTORY_USER`/`ARTIFACTORY_TOKEN` set):
+```cmd
+powershell -ExecutionPolicy Bypass -File e2e\run_fake_ma_e2e.ps1
+```
+It adds the fake Agent registry key, installs the msi, provisions HXSim through win_razor (no binary swap), runs
+`test_sysinfo.py::test_os_version`, then always uninstalls and removes the key. Exit code: 0 pass, 1 fail, 2 refused.
+To remove a leftover key by hand: `powershell -ExecutionPolicy Bypass -File e2e\fake_ma_key.ps1 -Disable`. It only
+removes the marked fake key, never a real MA key.
+
+Details, design choices and problems solved: [FAKE_MA_MSI.md](FAKE_MA_MSI.md).
+
 ## Notes
 
 - The MSI is signed with the **test certificate** (`CN=Trellix Test Enterprise`). It installs only on machines

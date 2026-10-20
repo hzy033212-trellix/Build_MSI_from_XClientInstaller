@@ -52,21 +52,24 @@ Evidence from the sources:
 | The MSI's XClient payload is just the `XClientBinaries` package's `install\` tree, copied to `build\x64\xclient\`; `install\plugin` is also copied to `x64\plugin\` | `conanfile.py` `imports()` lines 90–92 | Swap that folder before `cmake --build` and WiX packages whatever is there |
 | The fake build's `build\install\` has **the same layout** as the `XClientBinaries` package (`bin`, `include`, `lib`, `plugin`, `share`, `swidtag`, `test`, `script-generator-50.4.0.tgz`) | compared file lists | It can be dropped in as is |
 | The only files missing from the fake build are `bin\local_policy_config\*` (11 files) | same comparison | Those aren't in the MSI (`installer.wxs` doesn't reference them), so nothing is lost |
-| Fake binaries are signed with `CN=Trellix Test Enterprise` | `Get-AuthenticodeSignature` | Same trust level as a locally built MSI; the PPL service runs on hosts with the test certs (win_razor's swap proves this) |
+| Fake binaries are signed with `CN=Trellix Test Enterprise` | `Get-AuthenticodeSignature` | Fine for `xclient.exe`'s process, but **not** for the PPL service: Code Integrity rejects a test-signed `xclientppl.exe` (see section 5) |
+| Of the shipped binaries, only `mxAgent.dll` contains the fake (`ma_stub.log` marker); `xclientppl.exe` imports only `mxCore.dll` | marker scan, `dumpbin /dependents` | Replacing just `mxAgent.dll` is enough, and keeps every other file production-signed |
 | `XCLIENT_BUILD_FILES` env var only **removes** the component build requirements | `conanfile.py:42` | It doesn't take a path. You'd have to stage the whole `x64\` tree by hand, so swapping after `conan install` is simpler. |
 
-**Proposed flow** (an optional `-XClientBinaries <fake build\install>` parameter on `build_msi.ps1`):
+**Implemented flow** (`build_msi.ps1 -XClientBinaries <fake build\install> -BuildNumber <n>`):
 
-1. `conan install --update` as today. This stages the real payload, the CRT, MPT runtime, plugins and so on.
-2. Mirror the two `XClientBinaries` copies in `imports()`:
-   - Replace `build\<BuildType>\x64\xclient\` with the fake build's `install\`.
-   - Replace `x64\plugin\Eventor` and `x64\plugin\Health` with the fake build's `install\plugin\*`.
+1. `conan install --update` as usual. This stages the real payload, the CRT, MPT runtime, plugins and so on.
+2. Copy over only the fake build's binaries that contain `ma_stub.log` **and** exist at the same path in the staged
+   payload (`x64\xclient\...`, and `x64\plugin\...` for plugin files). In practice that's `mxAgent.dll` (plus unit
+   tests and `local_policy_config.exe`, which the MSI doesn't ship). The build stops if no `mxAgent.dll` was replaced.
+3. Temporarily set the 4th version field in `properties.xml` to `<n>`, so the MSI matches a real build number (here
+   `127`). CMake re-reads that file during the build too, so it stays patched through configure and build and is
+   restored afterwards.
+4. Configure and build in `build\<BuildType>-fakema\`. The output is named `xclient_fakema_<ver>_x64.msi`.
 
-   Leave the other `x64\plugin\` folders (UnifiedEdr, Audits, …) alone, because they come from other packages.
-3. Optionally check that `x64\xclient\bin\mxAgent.dll` contains `ma_stub.log`, which proves the fake is linked.
-4. `cmake` configure and build as today. The MSI's `File` and `MsiFileHash` tables are generated from the staged
-   files, so no `.wxs` changes are needed. One assumption: if the fake build is missing a file that `installer.wxs`
-   lists, `light` fails with a clear "file not found".
+Compared with Orbit's `xclient_50.4.0.127_x64.msi`, `compare_msi.ps1` shows **912 of 914 payload files identical**.
+The two that differ are `mxAgent.dll` (fake MA, test-signed) and `xc-utility.exe` (test-signed, as in any local
+build). The version, `Registry` and `Upgrade` tables match.
 
 ## 3. Blocker: the MSI requires a Trellix Agent
 
@@ -99,3 +102,43 @@ ship it, so the test setup still drops it after install, as win_razor does.
 - **Upgrades.** The fake MSI has the same UpgradeCode as real builds. Installing it over a real XClient upgrades or
   downgrades it according to the version numbers.
 - **Never ship it.** It's test-signed and has no real MA. Keep it out of ePO and Artifactory uploads.
+
+## 5. Option B implemented: end-to-end test (2026-10-19)
+
+`e2e\run_fake_ma_e2e.ps1` (run as Administrator; needs `ARTIFACTORY_USER`/`ARTIFACTORY_TOKEN`):
+
+1. **Pre-flight** (if it fails, nothing is changed): no MA (`cmdagent.exe` or a real Agent key), no XClient, no
+   `win_razor\install\bin` (which would make win_razor swap binaries).
+2. `e2e\fake_ma_key.ps1 -Enable` adds `HKLM\SOFTWARE\WOW6432Node\McAfee\Agent` with `AgentVersion=5.8.2` and a
+   `FakeForXClient=1` marker. The tool never touches a key without the marker, so a real MA key is safe.
+3. Seed win_razor's key-less `install\ma_stub_policy.xml` into `%ProgramData%\Trellix\XClient\` **before**
+   installing, then run `msiexec /i` on the fake-MA msi.
+4. Run win_razor's own tests through `e2e\fake_ma_plugin.py` (`-p fake_ma_plugin --confcutdir=tests`, with
+   `XCLIENT_VERSION` set to the msi's version):
+   - `tests/test_ioc_alerts/setup_hxsim.py`: HXSim provisioning with **no binary swap**
+   - `tests/test_audits/test_sysinfo.py::test_os_version`
+5. **Always**, pass or fail:
+   1. Stop HXSim and remove its ready marker.
+   2. `msiexec /x` the XClient. This has to happen while the key still exists, because the precheck also runs on
+      uninstall.
+   3. Delete the stub policy and `ma_stub.log`.
+   4. `fake_ma_key.ps1 -Disable`.
+   5. Verify there's no Agent key and no XClient left.
+
+**Result: PASS.**
+- The msi installed (exit code 0) on a host with no MA.
+- HXSim provisioning (fresh PKI, enrollment, intel key, IOC feed, alerting live) and `test_os_version` both passed
+  in 2:41.
+- Cleanup restored the host: no Agent key, no XClient.
+
+Logs are in `e2e\logs\<timestamp>\` (`run.log`, `install.log`, `junit.xml`, `pytest.log`).
+
+Problems found along the way:
+
+| Problem | Cause | Fix |
+|---|---|---|
+| msiexec 1603: `StartXcPpl` failed, `StartServiceW` error 1067 | The first version swapped the whole XClient payload; Code Integrity (event 3004) refused the test-signed `xclientppl.exe` in the PPL service | Replace only the fake-MA binaries (`mxAgent.dll`); `xclientppl.exe` stays production PPL-signed |
+| Eventor not running right after install | Eventor starts only once a policy enables it (with real MA, that's `local_policy_config`) | After install, check `SERVICE` only; Eventor is up after HXSim provisioning |
+| HXSim provisioning: `PermissionError` writing `ma_stub_policy.xml` | Self-protection is on by default; win_razor normally turns it off through **MA** policy before the swap, and without MA that route doesn't exist | Seed the stub policy (which has `mxa/process/protection_enabled=false`) before the install |
+| Version came out as 9999 though `-BuildNumber 127` was given | CMake re-runs inside `cmake --build` and re-reads `properties.xml`, which had already been restored | Keep it patched through configure and build |
+| `-Pull` refused after a build: `win/xc-utility/xc-utility.rc` modified | Upstream `configure_file` writes it into the source tree (line endings only) | `build_msi.ps1` restores that generated file after each build and before pulling |

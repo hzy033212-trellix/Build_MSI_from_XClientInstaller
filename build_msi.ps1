@@ -45,9 +45,23 @@
 .PARAMETER ConanExe
     Path to conan.exe. Default: C:\venv3\Scripts\conan.exe, else conan on PATH.
 
+.PARAMETER XClientBinaries
+    Build a fake-MA MSI from the install\ folder of an XClient build linked against the fake MA SDK
+    (e.g. C:\razor-ci\xclient_fake_ma\build\install). After conan install it replaces only the
+    staged binaries that link the fake (mxAgent.dll); the rest stays production-signed. Builds in
+    <BuildRoot>\<BuildType>-fakema and names the output xclient_fakema_<ver>_x64.msi.
+    The XClient commit should match the XClientBinaries package the MSI is built with.
+
+.PARAMETER BuildNumber
+    Fourth version field (default 9999 from properties.xml). properties.xml is changed only
+    for the configure + build steps and restored right after.
+
 .EXAMPLE
     .\build_msi.ps1 -Pull -Clean
     Pulls the latest develop into .\src\XClientInstaller and does a full rebuild.
+.EXAMPLE
+    .\build_msi.ps1 -Pull -Clean -XClientBinaries C:\razor-ci\xclient_fake_ma\build\install -BuildNumber 127
+    Fake-MA MSI versioned 50.4.0.127 (see FAKE_MA_MSI.md).
 .EXAMPLE
     .\build_msi.ps1 -SourcePath C:\Users\me\Desktop\XClientInstaller-develop
 .EXAMPLE
@@ -74,6 +88,11 @@ param(
 
     [switch]$SkipConanInstall,
 
+    [string]$XClientBinaries,
+
+    [ValidateRange(-1, 65535)]
+    [int]$BuildNumber = -1,
+
     [string]$ConanExe
 )
 
@@ -94,6 +113,16 @@ function Invoke-Git {
     if ($LASTEXITCODE -ne 0) { throw "git $($args -join ' ') failed with exit code $LASTEXITCODE" }
 }
 
+# Tracked files that CMake regenerates into the source tree (configure_file in
+# win\xc-utility\CMakeLists.txt); restored after each build so they never count as local changes.
+$GeneratedTracked = @('win/xc-utility/xc-utility.rc')
+function Restore-GeneratedFiles([string]$Repo) {
+    if (-not (Test-Path (Join-Path $Repo '.git'))) { return }
+    foreach ($f in $GeneratedTracked) {
+        if (Invoke-Git -C $Repo status --porcelain -- $f) { Invoke-Git -C $Repo checkout -- $f | Out-Null }
+    }
+}
+
 if ($Pull) {
     if (-not (Get-Command git -ErrorAction SilentlyContinue)) { throw 'git not found on PATH (needed for -Pull).' }
     if (-not (Test-Path $SourcePath)) {
@@ -104,6 +133,7 @@ if ($Pull) {
             throw "'$SourcePath' is not a git checkout, so -Pull can't update it. Remove it or pass a different -SourcePath."
         }
         # Only tracked files count: the build writes untracked ePO files into package\win.
+        Restore-GeneratedFiles $SourcePath
         $dirty = Invoke-Git -C $SourcePath status --porcelain --untracked-files=no
         if ($dirty) { throw "Local changes in '$SourcePath'; commit or discard them before -Pull:`n$($dirty -join "`n")" }
         Write-Host "Updating $SourcePath to origin/$Branch"
@@ -122,7 +152,20 @@ if (-not (Test-Path (Join-Path $SourcePath 'conanfile.py'))) {
     throw "conanfile.py not found in '$SourcePath' - is this an XClientInstaller folder?"
 }
 
-$BuildDir = Join-Path $BuildRoot $BuildType
+if ($XClientBinaries) {
+    $XClientBinaries = (Resolve-Path $XClientBinaries).Path
+    $agentDll = Join-Path $XClientBinaries 'bin\mxAgent.dll'
+    if (-not (Test-Path (Join-Path $XClientBinaries 'bin\xclient.exe')) -or -not (Test-Path $agentDll)) {
+        throw "'$XClientBinaries' has no bin\xclient.exe / bin\mxAgent.dll - pass the install\ folder of an XClient build."
+    }
+    # mxAgent.dll links ma-sdk statically; the fake leaves its log file name in the binary.
+    if (-not [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($agentDll)).Contains('ma_stub.log')) {
+        throw "$agentDll is not linked against the fake MA SDK (no 'ma_stub.log' marker)."
+    }
+}
+
+# A fake-MA payload must never leak into a normal build tree, so it gets its own folder.
+$BuildDir = Join-Path $BuildRoot $(if ($XClientBinaries) { "$BuildType-fakema" } else { $BuildType })
 $LogDir   = Join-Path $BuildDir 'logs'
 $OutDir   = Join-Path $BuildDir 'output'
 
@@ -161,6 +204,8 @@ try {
     Write-Host "Build dir  : $BuildDir"
     Write-Host "Build type : $BuildType"
     Write-Host "Channel    : $Channel"
+    if ($XClientBinaries) { Write-Host "Fake MA    : $XClientBinaries" }
+    if ($BuildNumber -ge 0) { Write-Host "Build no.  : $BuildNumber" }
 
     # Leftovers from an earlier in-source build can confuse CMake.
     if (Test-Path (Join-Path $SourcePath 'CMakeCache.txt')) {
@@ -211,6 +256,27 @@ try {
             Invoke-Logged 'conan_install' "`"$ConanExe`" install --update -pr Windows-x86_64-$BuildType `"$SourcePath`" $Channel --json conan_install.json"
         }
 
+        # Fake MA: replace only the staged binaries that link the fake MA SDK (in practice
+        # mxAgent.dll). Everything else keeps the real, production-signed files: xclientppl.exe runs
+        # as a PPL service, and Code Integrity refuses a test-signed one (event 3004, service 1067).
+        # conanfile.py imports() copies install\ to x64\xclient\ and install\plugin\* to x64\plugin\*.
+        if ($XClientBinaries) {
+            $stage = Join-Path $BuildDir 'x64'
+            $replaced = @()
+            foreach ($f in Get-ChildItem $XClientBinaries -Recurse -File -Include *.dll, *.exe) {
+                if (-not [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($f.FullName)).Contains('ma_stub.log')) { continue }
+                $rel = $f.FullName.Substring($XClientBinaries.Length + 1)
+                $targets = @(Join-Path $stage "xclient\$rel")
+                if ($rel -like 'plugin\*') { $targets += Join-Path $stage $rel }
+                foreach ($t in $targets | Where-Object { Test-Path $_ }) {
+                    Copy-Item $f.FullName $t -Force
+                    $replaced += $t.Substring($stage.Length + 1)
+                }
+            }
+            if (-not ($replaced -like '*\mxAgent.dll')) { throw "No staged mxAgent.dll was replaced from $XClientBinaries" }
+            Write-Host "Fake MA binaries staged: $($replaced -join ', ')"
+        }
+
         # -------------------------------------------------------------------
         # 2. cmake configure
         #    Dev signing (test cert) - production signing aborts outside Orbit.
@@ -218,15 +284,30 @@ try {
         Write-Step '2/4 cmake configure'
         $optionDebug      = if ($BuildType -eq 'Debug') { 'ON' } else { 'OFF' }
         $optionProduction = if ($Channel -like '*/production') { 'ON' } else { 'OFF' }
-        Invoke-Logged 'cmake_configure' ("cmake -G `"Visual Studio 17 2022`" -A x64 -T v143 " +
-            "-DOPTION_PRODSIGNING=OFF -DOPTION_DEBUG=$optionDebug -DOPTION_PRODUCTION=$optionProduction " +
-            "-DCONAN_EXPORTED=1 -Wno-dev --no-warn-unused-cli -S `"$SourcePath`" -B `"$BuildDir`"")
+        # The version comes from properties.xml (the env-var route needs ORBIT_JOB_TYPE, which also
+        # turns off signing). CMake re-runs during the build and reads it again, so it stays
+        # patched through configure + build and is restored afterwards.
+        $propsFile = Join-Path $SourcePath 'properties.xml'
+        $propsOriginal = [IO.File]::ReadAllBytes($propsFile)
+        try {
+            if ($BuildNumber -ge 0) {
+                $text = [IO.File]::ReadAllText($propsFile)
+                if ($text -notmatch 'name="defaultBuildNumber" value="\d+"') { throw "defaultBuildNumber not found in $propsFile" }
+                [IO.File]::WriteAllText($propsFile, ($text -replace '(name="defaultBuildNumber" value=")\d+(")', "`${1}$BuildNumber`${2}"))
+            }
+            Invoke-Logged 'cmake_configure' ("cmake -G `"Visual Studio 17 2022`" -A x64 -T v143 " +
+                "-DOPTION_PRODSIGNING=OFF -DOPTION_DEBUG=$optionDebug -DOPTION_PRODUCTION=$optionProduction " +
+                "-DCONAN_EXPORTED=1 -Wno-dev --no-warn-unused-cli -S `"$SourcePath`" -B `"$BuildDir`"")
 
-        # -------------------------------------------------------------------
-        # 3. cmake build
-        # -------------------------------------------------------------------
-        Write-Step '3/4 cmake build'
-        Invoke-Logged 'cmake_build' "cmake --build . --config $BuildType"
+            # ---------------------------------------------------------------
+            # 3. cmake build
+            # ---------------------------------------------------------------
+            Write-Step '3/4 cmake build'
+            Invoke-Logged 'cmake_build' "cmake --build . --config $BuildType"
+        }
+        finally {
+            [IO.File]::WriteAllBytes($propsFile, $propsOriginal)
+        }
 
         # -------------------------------------------------------------------
         # 4. Verify and collect outputs
@@ -240,9 +321,10 @@ try {
         Write-Host "Signature  : $($sig.Status) ($($sig.SignerCertificate.Subject))"
         if ($sig.Status -ne 'Valid') { Write-Warning 'MSI signature is not valid.' }
 
-        Copy-Item $msi.FullName $OutDir -Force
+        $outName = if ($XClientBinaries) { $msi.Name -replace '^xclient_', 'xclient_fakema_' } else { $msi.Name }
+        Copy-Item $msi.FullName (Join-Path $OutDir $outName) -Force
         $sha = (Get-FileHash $msi.FullName -Algorithm SHA256).Hash
-        "$sha  $($msi.Name)" | Set-Content (Join-Path $OutDir "$($msi.Name).sha256")
+        "$sha  $outName" | Set-Content (Join-Path $OutDir "$outName.sha256")
 
         # ePO package inputs are generated into the source tree by CMake.
         foreach ($f in 'PkgCatalog.xml', 'XClientDet.mcs', 'XClientInst.mcs') {
@@ -252,11 +334,12 @@ try {
     }
     finally {
         Pop-Location
+        Restore-GeneratedFiles $SourcePath
     }
 
     $elapsed = (Get-Date) - $startTime
     Write-Step 'SUCCESS'
-    Write-Host "MSI        : $(Join-Path $OutDir $msi.Name) ($([math]::Round($msi.Length / 1MB, 1)) MB)"
+    Write-Host "MSI        : $(Join-Path $OutDir $outName) ($([math]::Round($msi.Length / 1MB, 1)) MB)"
     Write-Host "SHA-256    : $sha"
     Write-Host "Outputs    : $OutDir"
     Write-Host "Logs       : $LogDir"

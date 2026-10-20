@@ -4,3 +4,6 @@ build/
 compare/
 build_run.log
 src/
+e2e/logs/
+build_fakema.log
+e2e_run.log
