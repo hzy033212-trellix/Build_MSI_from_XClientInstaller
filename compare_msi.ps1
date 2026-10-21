@@ -5,7 +5,9 @@
 .DESCRIPTION
     1. Authenticode signature of each MSI
     2. Admin-extracts both (msiexec /a) and compares every payload file by
-       SHA-256, plus the signer of each PE file
+       SHA-256, plus the signer of each PE file. A .cab that differs is expanded and
+       its files compared too; if they all match it is reported as SIGNATURE_ONLY
+       (the cab is signed at build time, so production and test builds always differ)
     3. Dumps the MSI tables (Property, CustomAction, InstallExecuteSequence, ...)
        to text and diffs them
 
@@ -209,7 +211,22 @@ function Get-PayloadIndex([string]$Dir) {
 }
 $refIdx = Get-PayloadIndex $refX
 $canIdx = Get-PayloadIndex $canX
-$peExt = '.exe', '.dll', '.sys', '.cat', '.ps1'
+$peExt = '.exe', '.dll', '.sys', '.cat', '.ps1', '.cab'
+
+function Expand-Cab([string]$Cab, [string]$Dest) {
+    New-Item -ItemType Directory -Force -Path $Dest | Out-Null
+    & "$env:SystemRoot\System32\expand.exe" "-F:*" $Cab $Dest | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "expand of $Cab failed ($LASTEXITCODE)" }
+    $h = @{}
+    Get-ChildItem $Dest -Recurse -File | ForEach-Object { $h[$_.FullName.Substring($Dest.Length + 1)] = (Get-FileHash $_.FullName).Hash }
+    $h
+}
+# Returns the inner files that differ between two cabs (empty = same contents)
+function Compare-Cab([string]$Rel, [string]$RefCab, [string]$CanCab) {
+    $r = Expand-Cab $RefCab (Join-Path $OutDir "cab\reference\$Rel")
+    $c = Expand-Cab $CanCab (Join-Path $OutDir "cab\candidate\$Rel")
+    @($r.Keys + $c.Keys | Sort-Object -Unique | Where-Object { $r[$_] -ne $c[$_] })
+}
 
 $rows = foreach ($k in ($refIdx.Keys + $canIdx.Keys | Sort-Object -Unique)) {
     $r = $refIdx[$k]; $c = $canIdx[$k]
@@ -217,7 +234,12 @@ $rows = foreach ($k in ($refIdx.Keys + $canIdx.Keys | Sort-Object -Unique)) {
     $ch = if ($c) { (Get-FileHash $c.FullName).Hash }
     $status = if (-not $r) { 'ONLY_CANDIDATE' } elseif (-not $c) { 'ONLY_REFERENCE' } elseif ($rh -eq $ch) { 'SAME' } else { 'DIFFERENT' }
     $rs = $cs = ''
-    if ($status -eq 'DIFFERENT' -and $peExt -contains [IO.Path]::GetExtension($k).ToLower()) {
+    $cabDiff = @()
+    if ($status -eq 'DIFFERENT' -and [IO.Path]::GetExtension($k) -eq '.cab') {
+        $cabDiff = Compare-Cab $k $r.FullName $c.FullName
+        if (-not $cabDiff) { $status = 'SIGNATURE_ONLY' }
+    }
+    if ($status -in 'DIFFERENT', 'SIGNATURE_ONLY' -and $peExt -contains [IO.Path]::GetExtension($k).ToLower()) {
         $rs = (Get-AuthenticodeSignature $r.FullName).SignerCertificate.Subject
         $cs = (Get-AuthenticodeSignature $c.FullName).SignerCertificate.Subject
     }
@@ -229,6 +251,7 @@ $rows = foreach ($k in ($refIdx.Keys + $canIdx.Keys | Sort-Object -Unique)) {
         RefVersion = $rv; CanVersion = $cv
         RefSigner = $rs; CanSigner = $cs
         RefSha256 = $rh; CanSha256 = $ch
+        CabFilesDiffering = $cabDiff -join '; '
     }
 }
 $csv = Join-Path $OutDir 'payload_diff.csv'
@@ -242,6 +265,8 @@ if ($notSame) {
     foreach ($x in $notSame) {
         Say ("   [{0}] {1}" -f $x.Status, $x.File)
         if ($x.RefSigner -or $x.CanSigner) { Say ("       signer ref: {0}`n       signer can: {1}" -f $x.RefSigner, $x.CanSigner) }
+        if ($x.Status -eq 'SIGNATURE_ONLY') { Say '       contents identical; only the signature differs' }
+        if ($x.CabFilesDiffering) { Say ("       files in cab that differ: {0}" -f $x.CabFilesDiffering) }
         if ($x.RefVersion -ne $x.CanVersion) { Say ("       version ref: {0}  can: {1}" -f $x.RefVersion, $x.CanVersion) }
     }
 }

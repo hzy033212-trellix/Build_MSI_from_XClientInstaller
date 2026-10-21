@@ -29,8 +29,10 @@ powershell -ExecutionPolicy Bypass -File compare_msi.ps1
 ```
 It downloads the newest `xclient_<a.b.c>.<build>_x64.msi` for the candidate's release from
 `XClientInstaller-local/WIN_<a.b.c>/` into `reference\`. It skips builds with no msi, and uses the same lookup as
-win_razor. Then it diffs signatures, MSI tables and every payload file into `compare\`. Expect only `xc-utility.exe`
-(test-signed) and the version/code rows to differ. Pin a build with `-ReferenceVersion 50.4.0.127`, or pass a local
+win_razor. Then it diffs signatures, MSI tables and every payload file into `compare\`. A `.cab` that differs is
+expanded and its files compared; if they all match it is reported as `SIGNATURE_ONLY`. Expect only `xc-utility.exe`
+(test-signed), `vscorell.cab` as `SIGNATURE_ONLY` (signed at build time since ES-40158) and the version/code rows
+to differ. Pin a build with `-ReferenceVersion 50.4.0.127`, or pass a local
 file with `-Reference <msi>`. `-Candidate <msi>` picks a different local MSI, e.g. the fake-MA one.
 
 **Install on a test machine** (needs Trellix Agent ≥ 5.8.2 and the Trellix test certificates installed, then a reboot):
