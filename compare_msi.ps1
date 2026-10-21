@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Compares two XClient MSIs (e.g. Orbit 50.4.0.127 vs local 50.4.0.9999).
+    Compares two XClient MSIs (e.g. the latest Orbit build vs local 50.4.0.9999).
 
 .DESCRIPTION
     1. Authenticode signature of each MSI
@@ -12,7 +12,15 @@
     Results go under <OutDir>; the summary is printed and saved to summary.txt.
 
 .PARAMETER Reference
-    Reference MSI. Default: xclient_50.4.0.127_x64.msi next to this script.
+    Reference MSI file. Default: downloaded from Artifactory, see -ReferenceVersion.
+
+.PARAMETER ReferenceVersion
+    Orbit build to download as the reference when -Reference isn't given: 'latest'
+    (default) or a full version such as 50.4.0.127. 'latest' is the highest build in
+    XClientInstaller-local/WIN_<a.b.c> whose folder contains its msi (builds that failed
+    or are still running have none), where a.b.c is the candidate's release. The lookup
+    is the one win_razor's tests\util\artifactory.py uses. Needs ARTIFACTORY_USER and
+    ARTIFACTORY_TOKEN. Downloads are SHA-256 checked and kept in .\reference.
 
 .PARAMETER Candidate
     MSI to check. Default: newest build\RelWithDebInfo\output\xclient_*.msi.
@@ -23,11 +31,14 @@
 .EXAMPLE
     .\compare_msi.ps1
 .EXAMPLE
+    .\compare_msi.ps1 -ReferenceVersion 50.4.0.127
+.EXAMPLE
     .\compare_msi.ps1 -Reference C:\drop\xclient_50.4.0.127_x64.msi -Candidate .\build\Debug\output\xclient_dbg_50.4.0.9999_x64.msi
 #>
 [CmdletBinding()]
 param(
     [string]$Reference,
+    [string]$ReferenceVersion = 'latest',
     [string]$Candidate,
     [string]$OutDir
 )
@@ -35,17 +46,46 @@ param(
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
 
-if (-not $Reference) { $Reference = Join-Path $root 'xclient_50.4.0.127_x64.msi' }
 if (-not $Candidate) {
     $Candidate = Get-ChildItem (Join-Path $root 'build\RelWithDebInfo\output') -Filter 'xclient_*.msi' -ErrorAction SilentlyContinue |
                  Sort-Object LastWriteTime -Descending | Select-Object -First 1 -ExpandProperty FullName
 }
 if (-not $OutDir) { $OutDir = Join-Path $root 'compare' }
-foreach ($p in $Reference, $Candidate) {
-    if (-not $p -or -not (Test-Path $p)) { throw "MSI not found: '$p'" }
-}
-$Reference = (Resolve-Path $Reference).Path
+# Absolute: msiexec /a rejects a relative TARGETDIR (error 1606).
+$OutDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutDir)
+if (-not $Candidate -or -not (Test-Path $Candidate)) { throw "MSI not found: '$Candidate'" }
 $Candidate = (Resolve-Path $Candidate).Path
+
+# Reference msi from Artifactory (Find-OrbitMsi, Get-Artifact).
+. (Join-Path $root 'lib\Artifactory.ps1')
+
+if (-not $Reference) {
+    if ($ReferenceVersion -eq 'latest') {
+        # The candidate's ProductVersion, read through late binding as in Get-MsiRows below.
+        $call = { param($o, $m, $a, $kind = 'InvokeMethod') $o.GetType().InvokeMember($m, [Reflection.BindingFlags]::$kind, $null, $o, $a) }
+        $db = & $call (New-Object -ComObject WindowsInstaller.Installer) 'OpenDatabase' @($Candidate, 0)
+        $view = & $call $db 'OpenView' @("SELECT ``Value`` FROM ``Property`` WHERE ``Property``='ProductVersion'")
+        & $call $view 'Execute' @() | Out-Null
+        $canVersion = & $call (& $call $view 'Fetch' @()) 'StringData' @(1) 'GetProperty'
+        & $call $view 'Close' @() | Out-Null
+        [Runtime.InteropServices.Marshal]::ReleaseComObject($db) | Out-Null
+        $release = $canVersion.Substring(0, $canVersion.LastIndexOf('.'))
+        $build = 0
+    } elseif ($ReferenceVersion -match '^(\d+\.\d+\.\d+)\.(\d+)$') {
+        $release = $Matches[1]; $build = [int]$Matches[2]
+    } else {
+        throw "-ReferenceVersion must be 'latest' or a version like 50.4.0.127, not '$ReferenceVersion'"
+    }
+    Write-Host "Reference: $ReferenceVersion XClient $release build from Artifactory"
+    $headers = Get-ArtifactoryHeaders
+    $artifact = (Find-OrbitMsi $release $build $headers).Path
+    $refDir = Join-Path $root 'reference'
+    New-Item -ItemType Directory -Force -Path $refDir | Out-Null
+    $Reference = Join-Path $refDir ($artifact -split '/')[-1]
+    Get-Artifact $artifact $Reference $headers
+}
+if (-not (Test-Path $Reference)) { throw "MSI not found: '$Reference'" }
+$Reference = (Resolve-Path $Reference).Path
 
 if (Test-Path $OutDir) { Remove-Item $OutDir -Recurse -Force }
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null

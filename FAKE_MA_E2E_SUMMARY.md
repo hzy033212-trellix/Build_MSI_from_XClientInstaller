@@ -53,7 +53,7 @@ Three earlier runs failed before this one passed. Cleanup worked every time, inc
 
 ## How to use it
 
-- **Build** the fake-MA MSI:
+- **Build** the fake-MA MSI for the latest Orbit build: `build_fakema_latest.cmd`. It patches the Orbit msi instead of rebuilding it; see README. This run used
   `build_msi.cmd -Pull -Clean -XClientBinaries C:\razor-ci\xclient_fake_ma\build\install -BuildNumber 127`
 - **Test** it on a host without MA, from an Administrator prompt with `ARTIFACTORY_USER` and `ARTIFACTORY_TOKEN` set:
   `powershell -ExecutionPolicy Bypass -File e2e\run_fake_ma_e2e.ps1`

@@ -7,3 +7,7 @@ src/
 e2e/logs/
 build_fakema.log
 e2e_run.log
+reference/
+build_fakema_latest.log
+__pycache__/
+*.pyc

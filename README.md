@@ -23,6 +23,16 @@ That makes it slower than the ~3-minute build alone.
 powershell "Get-AuthenticodeSignature build\RelWithDebInfo\output\xclient_50.4.0.9999_x64.msi | fl Status,SignerCertificate"
 ```
 
+**Compare with the latest Orbit build** (needs `ARTIFACTORY_USER` / `ARTIFACTORY_TOKEN`):
+```cmd
+powershell -ExecutionPolicy Bypass -File compare_msi.ps1
+```
+It downloads the newest `xclient_<a.b.c>.<build>_x64.msi` for the candidate's release from
+`XClientInstaller-local/WIN_<a.b.c>/` into `reference\`. It skips builds with no msi, and uses the same lookup as
+win_razor. Then it diffs signatures, MSI tables and every payload file into `compare\`. Expect only `xc-utility.exe`
+(test-signed) and the version/code rows to differ. Pin a build with `-ReferenceVersion 50.4.0.127`, or pass a local
+file with `-Reference <msi>`. `-Candidate <msi>` picks a different local MSI, e.g. the fake-MA one.
+
 **Install on a test machine** (needs Trellix Agent ≥ 5.8.2 and the Trellix test certificates installed, then a reboot):
 ```cmd
 msiexec /i xclient_50.4.0.9999_x64.msi /l*v install.log
@@ -95,14 +105,33 @@ build\<BuildType>\
 
 ## Fake-MA MSI and end-to-end test
 
-Build an MSI whose `mxAgent.dll` comes from an XClient build linked against the fake MA SDK (win_razor's
-`tools\xclient_fake_ma_build`), versioned to match the real build it pairs with:
+Make an MSI that is the latest Orbit build with its `mxAgent.dll` swapped for one linked against the fake MA SDK.
+You need `ARTIFACTORY_USER`/`ARTIFACTORY_TOKEN` set and win_razor with its venv next to this repo:
 ```cmd
-build_msi.cmd -Pull -Clean -XClientBinaries C:\razor-ci\xclient_fake_ma\build\install -BuildNumber 127
+build_fakema_latest.cmd
 ```
-Output: `build\RelWithDebInfo-fakema\output\xclient_fakema_50.4.0.127_x64.msi`. Only the binaries that link the fake
-are replaced; everything else stays production-signed. The fake build's XClient commit must match the
-`XClientBinaries` package's.
+1. It finds the latest working Orbit installer build of 50.4.0. That is the highest `b<build>.<n>` in
+   `XClientInstaller-local/WIN_50.4.0` that has its msi (`lib\Artifactory.ps1`).
+2. It builds XClient against the fake MA SDK at the XClient commit that build came from
+   (`fakema\build_fake_xclient.py`). It uses win_razor's `xclient_source()` and `tools\xclient_fake_ma_build`, and
+   skips the build if that commit is already built in `C:\razor-ci\xclient_fake_ma`.
+3. It downloads that Orbit msi into `reference\` and runs `fakema\patch_msi.ps1`. That script replaces
+   `mxAgent.dll` in the embedded cabinet with WiX DTF, gives the MSI a new PackageCode and signs it with the test
+   certificate. Output: `build\RelWithDebInfo-fakema\output\xclient_fakema_<version>_x64.msi`.
+4. It compares the result with the Orbit msi and fails unless `mxAgent.dll` is the only payload file that differs.
+
+Options:
+- `-Version 50.4.0.127` pins a build.
+- `-Release 50.5.0` picks the latest build of another release.
+- `-Force` rebuilds the fake XClient.
+- `-WinRazor <path>` points at a different win_razor checkout.
+
+Exit code is 0 on success, 1 on failure. A run takes about 3 minutes when the fake XClient is already built.
+
+The MSI is patched rather than rebuilt from XClientInstaller source. Its Conan dependencies (`XClientBinaries`,
+`Audits`, `UnifiedEdr`, ...) are published under one tag per release, so a local build takes whatever was published
+last, not the builds Orbit packaged. On 2026-10-20 that was XCBins b1455, while Orbit 134 shipped b1040, and 54
+files differed. `build_msi.ps1 -XClientBinaries` still works, but it only matches Orbit right after an Orbit build.
 
 Test it on a host **without MA** (Administrator prompt, `ARTIFACTORY_USER`/`ARTIFACTORY_TOKEN` set):
 ```cmd
