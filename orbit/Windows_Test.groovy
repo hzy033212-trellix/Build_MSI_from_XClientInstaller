@@ -39,6 +39,7 @@ buildnode('w2k16-unifiedendpoint-orbit')  {
     global()
 
     parseVersion(env.BUILDVERSION)
+	env.BUILD_NUMBER_VERSION = env.ORBIT_BUILD_NUMBER_ONLY
 
     def List ENV_VARS = []
     ENV_VARS.add('JAVA_HOME=E:\\Tools\\openjdk1.8.0_152')
@@ -76,7 +77,7 @@ buildnode('w2k16-unifiedendpoint-orbit')  {
                 target   : 'source'
             ]
         )
-
+        
 	    // Clone source for XClient Installer as well
         buildProfile.addGIT(
             [
@@ -86,7 +87,7 @@ buildnode('w2k16-unifiedendpoint-orbit')  {
                 target   : "source/${params.INSTALLER_SRC_PATH}"
             ]
         )
-		
+        
 	    // Set up Conan login to get packages
 		withEnv(ENV_VARS)
         {
@@ -110,7 +111,7 @@ buildnode('w2k16-unifiedendpoint-orbit')  {
 			dir("${env.SOURCE_DIR}/build") {
 				ziputils.createZip([
 					fileName : zip,
-					input: "${env.BUILD_DIR}/*"
+					input: "${env.SOURCE_DIR}/build/*"
 				])
 				buildProfile.stashForUpload([includes : zip])
 			}
