@@ -106,6 +106,11 @@ $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 if (-not $BuildRoot) { $BuildRoot = Join-Path $scriptDir 'build' }
 if (-not $SourcePath) { $SourcePath = Join-Path $scriptDir 'src\XClientInstaller' }
 
+# On Orbit agents, default the 4th version field to the Orbit build number.
+if ($BuildNumber -lt 0 -and $env:ORBIT_BUILD_NUMBER_ONLY -match '^\d+$') {
+    $BuildNumber = [int]$env:ORBIT_BUILD_NUMBER_ONLY
+}
+
 # Runs git and fails on non-zero exit (git writes progress to stderr, so don't treat that as an error).
 function Invoke-Git {
     $ErrorActionPreference = 'Continue'
@@ -289,6 +294,20 @@ try {
         # patched through configure + build and is restored afterwards.
         $propsFile = Join-Path $SourcePath 'properties.xml'
         $propsOriginal = [IO.File]::ReadAllBytes($propsFile)
+        # If ORBIT_JOB_TYPE is defined (any value), XClientInstaller's CMake switches to Orbit's
+        # two-pass flow: it skips the installer on the first pass, skips test signing and takes
+        # the version from MAJOR/MINOR/REVISION/BUILD_NUMBER_VERSION. Hide these for the
+        # configure + build so the normal one-pass local flow runs; restored in finally.
+        $orbitVars = 'ORBIT_JOB_TYPE', 'MAJOR_VERSION', 'MINOR_VERSION', 'REVISION_VERSION', 'BUILD_NUMBER_VERSION'
+        $savedEnv = @{}
+        foreach ($v in $orbitVars) {
+            $val = [Environment]::GetEnvironmentVariable($v, 'Process')
+            if ($null -ne $val) {
+                $savedEnv[$v] = $val
+                [Environment]::SetEnvironmentVariable($v, $null, 'Process')
+            }
+        }
+        if ($savedEnv.Count) { Write-Host "Cleared for this build: $($savedEnv.Keys -join ', ')" }
         try {
             if ($BuildNumber -ge 0) {
                 $text = [IO.File]::ReadAllText($propsFile)
@@ -299,6 +318,16 @@ try {
                 "-DOPTION_PRODSIGNING=OFF -DOPTION_DEBUG=$optionDebug -DOPTION_PRODUCTION=$optionProduction " +
                 "-DCONAN_EXPORTED=1 -Wno-dev --no-warn-unused-cli -S `"$SourcePath`" -B `"$BuildDir`"")
 
+            # Fail early with a clear reason instead of an RC2127 error or "No MSI found" later.
+            $cfgLog = Get-Content (Join-Path $LogDir 'cmake_configure.log') -Raw
+            if ($cfgLog -match 'Skipping installer for this build') {
+                throw "CMake skipped the installer (Orbit two-pass mode). ORBIT_JOB_TYPE must not be set for this build."
+            }
+            # The log also has XClient's own 3-part "Installer version: '50.4.0'"; only flag empty parts.
+            if ($cfgLog -match "Installer version: '(|\.[^']*|[^']*\.|[^']*\.\.[^']*)'") {
+                throw "CMake produced an installer version with an empty field: '$($Matches[1])'."
+            }
+
             # ---------------------------------------------------------------
             # 3. cmake build
             # ---------------------------------------------------------------
@@ -307,6 +336,7 @@ try {
         }
         finally {
             [IO.File]::WriteAllBytes($propsFile, $propsOriginal)
+            foreach ($v in $savedEnv.Keys) { [Environment]::SetEnvironmentVariable($v, $savedEnv[$v], 'Process') }
         }
 
         # -------------------------------------------------------------------
