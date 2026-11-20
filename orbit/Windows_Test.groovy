@@ -101,8 +101,9 @@ buildnode('w2k16-unifiedendpoint-orbit')  {
 	compile {
 	    // Run script from repo
 	    dir(env.SOURCE_DIR) {
-		    bat('build_msi.cmd -Clean')
-		    bat("build_msi.cmd -SourcePath ${params.INSTALLER_SRC_PATH} -Branch ${params.INSTALLER_BRANCH}")
+		    bat("build_msi.cmd -Clean -SourcePath ${params.INSTALLER_SRC_PATH}")
+		    // Ship the build logs with the outputs (ziputils takes a single input path).
+		    bat('xcopy /E /I /Y /Q build\\RelWithDebInfo\\logs build\\RelWithDebInfo\\output\\logs')
 	    }
 	    
 		// Zip all output and upload to Artifactory
@@ -111,7 +112,7 @@ buildnode('w2k16-unifiedendpoint-orbit')  {
 			dir("${env.SOURCE_DIR}/build") {
 				ziputils.createZip([
 					fileName : zip,
-					input: "${env.SOURCE_DIR}/build/*"
+					input: "${env.SOURCE_DIR}/build/RelWithDebInfo/output/*"  // MSI, sha256, ePO files, logs (~80 MB, not the 8 GB build tree)
 				])
 				buildProfile.stashForUpload([includes : zip])
 			}
