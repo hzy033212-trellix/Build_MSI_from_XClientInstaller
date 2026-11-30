@@ -68,19 +68,31 @@ buildnode('w2k16-unifiedendpoint-orbit')  {
     env.GITHUB_CONTEXT      = "Build_MSI_from_XClientInstaller ${env.PROFILE_STRING} Build"
 
 	prebuild {
-	    // TEMPORARY access check for the planned fake-MA build: can git_trellix_cred read
-	    // ma-sdk-fake and XClient on github.trellix.com? Never fails the build; '@' keeps the
-	    // expanded command (with the token) out of the log, and Jenkins masks it anyway.
+	    // TEMPORARY access check for the planned fake-MA build: can the job's github.trellix.com
+	    // credentials read ma-sdk-fake and XClient? Never fails the build.
+	    //   ssh   : ghe_trellix_ssh, the key buildProfile.addGIT(instance: 'trellix') uses for XClientInstaller
+	    //   token : git_trellix_cred, sent as an HTTP header (a user name with '@' breaks user:token@ URLs)
+	    List accessRepos = ['zhengyu-huang/ma-sdk-fake', 'peter-villadsen/ma-sdk-fake', 'unified-agent/XClient']
 	    try {
-	        withCredentials([usernamePassword(credentialsId: 'git_trellix_cred',
-	                                          usernameVariable: 'GH_USER', passwordVariable: 'GH_TOKEN')]) {
-	            for (String repo in ['zhengyu-huang/ma-sdk-fake', 'peter-villadsen/ma-sdk-fake', 'unified-agent/XClient']) {
-	                int rc = bat(returnStatus: true, script: "@echo ACCESS CHECK ${repo}: & @git -c credential.helper= ls-remote https://%GH_USER%:%GH_TOKEN%@github.trellix.com/${repo}.git HEAD")
-	                echo "ACCESS CHECK RESULT ${repo}: ${rc == 0 ? 'READABLE' : 'NOT READABLE (exit ' + rc + ')'}"
+	        withCredentials([sshUserPrivateKey(credentialsId: 'ghe_trellix_ssh', keyFileVariable: 'GH_KEY')]) {
+	            for (String repo in accessRepos) {
+	                int rc = bat(returnStatus: true, script: '@set "GIT_SSH_COMMAND=ssh -i "%GH_KEY:\\=/%" -o IdentitiesOnly=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null" & git ls-remote git@github.trellix.com:' + repo + '.git HEAD')
+	                echo "ACCESS CHECK RESULT ssh ${repo}: ${rc == 0 ? 'READABLE' : 'NOT READABLE (exit ' + rc + ')'}"
 	            }
 	        }
 	    } catch (err) {
-	        echo "ACCESS CHECK RESULT: could not use git_trellix_cred as username/password: ${err}"
+	        echo "ACCESS CHECK RESULT ssh: could not use ghe_trellix_ssh as an SSH key: ${err}"
+	    }
+	    try {
+	        withCredentials([usernamePassword(credentialsId: 'git_trellix_cred',
+	                                          usernameVariable: 'GH_USER', passwordVariable: 'GH_TOKEN')]) {
+	            for (String repo in accessRepos) {
+	                int rc = bat(returnStatus: true, script: '@powershell -NoProfile -Command "$b = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes($env:GH_USER + \':\' + $env:GH_TOKEN)); git -c credential.helper= -c (\'http.extraHeader=Authorization: Basic \' + $b) ls-remote https://github.trellix.com/' + repo + '.git HEAD; exit $LASTEXITCODE"')
+	                echo "ACCESS CHECK RESULT token ${repo}: ${rc == 0 ? 'READABLE' : 'NOT READABLE (exit ' + rc + ')'}"
+	            }
+	        }
+	    } catch (err) {
+	        echo "ACCESS CHECK RESULT token: could not use git_trellix_cred as username/password: ${err}"
 	    }
 
 	    log.info('INFO: Checkout source code')
