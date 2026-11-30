@@ -11,3 +11,5 @@ reference/
 build_fakema_latest.log
 __pycache__/
 *.pyc
+!fakema/build/
+fakema/build/logs/

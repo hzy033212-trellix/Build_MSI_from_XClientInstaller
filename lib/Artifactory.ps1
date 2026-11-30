@@ -49,3 +49,35 @@ function Get-Artifact([string]$Path, [string]$Dest, $Headers) {
     if ((Get-FileHash "$Dest.part").Hash -ne $sha) { Remove-Item "$Dest.part"; throw "SHA-256 mismatch downloading $Path" }
     Move-Item "$Dest.part" $Dest -Force
 }
+
+# Text of the Jenkins console log (*-ConsoleText-*.log) in an Orbit build folder.
+function Get-ConsoleLog([string]$Folder, $Headers) {
+    $logs = @(Get-ArtifactoryChildren $Folder $Headers | Where-Object { $_ -match '-ConsoleText-\d+\.log$' })
+    if ($logs.Count -ne 1) { throw "Expected one *-ConsoleText-*.log in $Folder, found $($logs.Count)" }
+    $ProgressPreference = 'SilentlyContinue'
+    $content = (Invoke-WebRequest -Uri ($ArtifactoryUrl + "$Folder/$($logs[0])") -Headers $Headers -UseBasicParsing).Content
+    if ($content -is [byte[]]) { $content = [Text.Encoding]::UTF8.GetString($content) }   # served as a binary type
+    $content
+}
+
+# The builds behind an Orbit installer msi (the lookup xclient_win_razor's tests\util\artifactory.py makes):
+#   XCBins  the XClient binaries build the installer packaged: "[component:XCBins, ..., root:<folder>/, ...]"
+#           in the installer build's console log
+#   Commit  the unified-agent/XClient checkout in the XCBins build's console log
+#           ("git fetch ... unified-agent/XClient.git ..." then "Checking out Revision <sha> (<branch>)")
+# Returns @{ XCBins; Branch; Commit }.
+function Get-XClientSource([string]$MsiPath, $Headers) {
+    $msiFolder = $MsiPath.Substring(0, $MsiPath.LastIndexOf('/'))
+    if ((Get-ConsoleLog $msiFolder $Headers) -notmatch '\[component:XCBins,[^\]]*?\broot:([^,\]\s]+)') {
+        throw "The installer build log in $msiFolder names no XCBins build"
+    }
+    $xcbins = $Matches[1].TrimEnd('/')
+    $fetchingXClient = $false
+    foreach ($line in ((Get-ConsoleLog $xcbins $Headers) -split "`r?`n")) {
+        if ($line -match 'git fetch') { $fetchingXClient = $line -match 'unified-agent/XClient\.git' }
+        if ($fetchingXClient -and $line -match 'Checking out Revision ([0-9a-f]{40}) \(([^)]+)\)') {
+            return [pscustomobject]@{ XCBins = $xcbins; Branch = ($Matches[2] -replace '^origin/', ''); Commit = $Matches[1] }
+        }
+    }
+    throw "No unified-agent/XClient checkout in the console log of $xcbins"
+}

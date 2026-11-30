@@ -18,12 +18,15 @@ library(
 properties(
     [
         parameters([
-            string(defaultValue         : 'src\\XClientInstaller',
-                    description         : 'Path to XClient Installer source tree',
-                    name                : 'INSTALLER_SRC_PATH'),
-            string(defaultValue         : 'develop',
-                    description         : 'Branch of XClient Installer to clone',
-                    name                : 'INSTALLER_BRANCH'),
+            string(defaultValue         : 'latest',
+                    description         : 'Orbit XClient installer build to make the fake-MA MSI from, e.g. 50.4.0.292. latest: the highest 50.4.0 build with an msi on Artifactory.',
+                    name                : 'SOURCE_VERSION'),
+            string(defaultValue         : 'main',
+                    description         : 'Branch or commit of github.trellix.com/zhengyu-huang/ma-sdk-fake to build the fake MA SDK from',
+                    name                : 'MA_SDK_FAKE_REF'),
+            string(defaultValue         : 'artifactory_trellix_cred',
+                    description         : 'Jenkins username/password credential for artifactory.trellix.com (finds and downloads the Orbit msi and its build logs)',
+                    name                : 'ARTIFACTORY_CRED_ID'),
             string(defaultValue         : '',
                     description         : 'Enter an email to receive a notification if there is a failure',
                     name                : 'SEND_EMAIL'),
@@ -68,33 +71,6 @@ buildnode('w2k16-unifiedendpoint-orbit')  {
     env.GITHUB_CONTEXT      = "Build_MSI_from_XClientInstaller ${env.PROFILE_STRING} Build"
 
 	prebuild {
-	    // TEMPORARY access check for the planned fake-MA build: can the job's github.trellix.com
-	    // credentials read ma-sdk-fake and XClient? Never fails the build.
-	    //   ssh   : ghe_trellix_ssh, the key buildProfile.addGIT(instance: 'trellix') uses for XClientInstaller
-	    //   token : git_trellix_cred, sent as an HTTP header (a user name with '@' breaks user:token@ URLs)
-	    List accessRepos = ['zhengyu-huang/ma-sdk-fake', 'peter-villadsen/ma-sdk-fake', 'unified-agent/XClient']
-	    try {
-	        withCredentials([sshUserPrivateKey(credentialsId: 'ghe_trellix_ssh', keyFileVariable: 'GH_KEY')]) {
-	            for (String repo in accessRepos) {
-	                int rc = bat(returnStatus: true, script: '@set "GIT_SSH_COMMAND=ssh -i "%GH_KEY:\\=/%" -o IdentitiesOnly=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null" & git ls-remote git@github.trellix.com:' + repo + '.git HEAD')
-	                echo "ACCESS CHECK RESULT ssh ${repo}: ${rc == 0 ? 'READABLE' : 'NOT READABLE (exit ' + rc + ')'}"
-	            }
-	        }
-	    } catch (err) {
-	        echo "ACCESS CHECK RESULT ssh: could not use ghe_trellix_ssh as an SSH key: ${err}"
-	    }
-	    try {
-	        withCredentials([usernamePassword(credentialsId: 'git_trellix_cred',
-	                                          usernameVariable: 'GH_USER', passwordVariable: 'GH_TOKEN')]) {
-	            for (String repo in accessRepos) {
-	                int rc = bat(returnStatus: true, script: '@powershell -NoProfile -Command "$b = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes($env:GH_USER + \':\' + $env:GH_TOKEN)); git -c credential.helper= -c (\'http.extraHeader=Authorization: Basic \' + $b) ls-remote https://github.trellix.com/' + repo + '.git HEAD; exit $LASTEXITCODE"')
-	                echo "ACCESS CHECK RESULT token ${repo}: ${rc == 0 ? 'READABLE' : 'NOT READABLE (exit ' + rc + ')'}"
-	            }
-	        }
-	    } catch (err) {
-	        echo "ACCESS CHECK RESULT token: could not use git_trellix_cred as username/password: ${err}"
-	    }
-
 	    log.info('INFO: Checkout source code')
         buildProfile.addGIT(
             [
@@ -102,16 +78,6 @@ buildnode('w2k16-unifiedendpoint-orbit')  {
                 project  : "/hzy033212-trellix/Build_MSI_from_XClientInstaller",
                 branch   : env.BRANCH_NAME,
                 target   : 'source'
-            ]
-        )
-        
-	    // Clone source for XClient Installer as well
-        buildProfile.addGIT(
-            [
-                instance : 'trellix',
-                project  : "/unified-agent/XClientInstaller",
-                branch   : params.INSTALLER_BRANCH,
-                target   : "source/${params.INSTALLER_SRC_PATH}"
             ]
         )
         
@@ -126,23 +92,36 @@ buildnode('w2k16-unifiedendpoint-orbit')  {
 	}
 	
 	compile {
-	    // Run script from repo
+	    // Fake-MA MSI: the Orbit installer build's own msi with only mxAgent.dll replaced by one built
+	    // against the fake MA SDK, at the XClient commit that build was made from (build_fakema_latest.ps1).
+	    // It installs and runs without Trellix Agent; every other file is the Orbit build's.
+	    String outDir = "${env.SOURCE_DIR}\\build\\RelWithDebInfo-fakema\\output"
 	    dir(env.SOURCE_DIR) {
-		    // Build number 9000 + this job's number: it must never match a real Orbit installer
-		    // build (XClientInstaller-local/WIN_<ver>/b<n>), which xclient_win_razor looks up by version.
-		    int msiBuildNumber = 9000 + env.ORBIT_BUILD_NUMBER_ONLY.toInteger()
-		    bat("build_msi.cmd -Clean -SourcePath ${params.INSTALLER_SRC_PATH} -BuildNumber ${msiBuildNumber}")
-		    // Ship the build logs with the outputs (ziputils takes a single input path).
-		    bat('xcopy /E /I /Y /Q build\\RelWithDebInfo\\logs build\\RelWithDebInfo\\output\\logs')
+	        String version = params.SOURCE_VERSION?.trim() ?: 'latest'
+	        String fakeRef = params.MA_SDK_FAKE_REF?.trim() ?: 'main'
+	        try {
+	            withCredentials([usernamePassword(credentialsId: params.ARTIFACTORY_CRED_ID,
+	                                              usernameVariable: 'ARTIFACTORY_USER', passwordVariable: 'ARTIFACTORY_TOKEN'),
+	                             usernamePassword(credentialsId: 'git_trellix_cred',
+	                                              usernameVariable: 'GH_USER', passwordVariable: 'GH_TOKEN')]) {
+	                withEnv(ENV_VARS) {
+	                    // E:\fm: the XClient build needs a short path (MAX_PATH)
+	                    bat("build_fakema_latest.cmd -Version ${version} -MaSdkFakeRef ${fakeRef} -WorkDir E:\\fm -OutDir \"${outDir}\"")
+	                }
+	            }
+	        } finally {
+	            // Ship the fake-MA build logs with the outputs, also when it failed (ziputils takes a single input path).
+	            bat(returnStatus: true, script: "if exist fakema\\build\\logs xcopy /E /I /Y /Q fakema\\build\\logs \"${outDir}\\logs\"")
+	        }
 	    }
-	    
+
 		// Zip all output and upload to Artifactory
 		String zip = "XCLIENT_WIN_TEST_${env.BUILDVERSION}.${env.ORBIT_BUILD_NUMBER_ONLY}.zip"
 		try {
 			dir("${env.SOURCE_DIR}/build") {
 				ziputils.createZip([
 					fileName : zip,
-					input: "${env.SOURCE_DIR}/build/RelWithDebInfo/output/*"  // MSI, sha256, ePO files, logs (~80 MB, not the 8 GB build tree)
+					input: "${env.SOURCE_DIR}/build/RelWithDebInfo-fakema/output/*"  // fake-MA msi + sha256, source.json, compare summary, logs
 				])
 				buildProfile.stashForUpload([includes : zip])
 			}
