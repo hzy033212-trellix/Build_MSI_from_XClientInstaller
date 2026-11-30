@@ -4,6 +4,8 @@
 # Needs ARTIFACTORY_USER / ARTIFACTORY_TOKEN.
 
 $script:ArtifactoryUrl = 'https://artifactory.trellix.com/artifactory/'
+# Windows PowerShell 5.1 on Server 2016 offers only TLS 1.0/1.1 by default, which Artifactory refuses.
+[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 
 function Get-ArtifactoryHeaders {
     if (-not $env:ARTIFACTORY_USER -or -not $env:ARTIFACTORY_TOKEN) {
