@@ -68,6 +68,21 @@ buildnode('w2k16-unifiedendpoint-orbit')  {
     env.GITHUB_CONTEXT      = "Build_MSI_from_XClientInstaller ${env.PROFILE_STRING} Build"
 
 	prebuild {
+	    // TEMPORARY access check for the planned fake-MA build: can git_trellix_cred read
+	    // ma-sdk-fake and XClient on github.trellix.com? Never fails the build; '@' keeps the
+	    // expanded command (with the token) out of the log, and Jenkins masks it anyway.
+	    try {
+	        withCredentials([usernamePassword(credentialsId: 'git_trellix_cred',
+	                                          usernameVariable: 'GH_USER', passwordVariable: 'GH_TOKEN')]) {
+	            for (String repo in ['zhengyu-huang/ma-sdk-fake', 'peter-villadsen/ma-sdk-fake', 'unified-agent/XClient']) {
+	                int rc = bat(returnStatus: true, script: "@echo ACCESS CHECK ${repo}: & @git -c credential.helper= ls-remote https://%GH_USER%:%GH_TOKEN%@github.trellix.com/${repo}.git HEAD")
+	                echo "ACCESS CHECK RESULT ${repo}: ${rc == 0 ? 'READABLE' : 'NOT READABLE (exit ' + rc + ')'}"
+	            }
+	        }
+	    } catch (err) {
+	        echo "ACCESS CHECK RESULT: could not use git_trellix_cred as username/password: ${err}"
+	    }
+
 	    log.info('INFO: Checkout source code')
         buildProfile.addGIT(
             [
