@@ -361,6 +361,8 @@ try {
             $p = Join-Path $SourcePath "package\win\$f"
             if (Test-Path $p) { Copy-Item $p $OutDir -Force }
         }
+        # Which Conan packages (XClientBinaries, Audits, ...) went into the payload, for traceability.
+        if (Test-Path 'conan_install.json') { Copy-Item 'conan_install.json' $OutDir -Force }
     }
     finally {
         Pop-Location

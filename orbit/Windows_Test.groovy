@@ -101,7 +101,10 @@ buildnode('w2k16-unifiedendpoint-orbit')  {
 	compile {
 	    // Run script from repo
 	    dir(env.SOURCE_DIR) {
-		    bat("build_msi.cmd -Clean -SourcePath ${params.INSTALLER_SRC_PATH}")
+		    // Build number 9000 + this job's number: it must never match a real Orbit installer
+		    // build (XClientInstaller-local/WIN_<ver>/b<n>), which xclient_win_razor looks up by version.
+		    int msiBuildNumber = 9000 + env.ORBIT_BUILD_NUMBER_ONLY.toInteger()
+		    bat("build_msi.cmd -Clean -SourcePath ${params.INSTALLER_SRC_PATH} -BuildNumber ${msiBuildNumber}")
 		    // Ship the build logs with the outputs (ziputils takes a single input path).
 		    bat('xcopy /E /I /Y /Q build\\RelWithDebInfo\\logs build\\RelWithDebInfo\\output\\logs')
 	    }
