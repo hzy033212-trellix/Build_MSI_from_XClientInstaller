@@ -76,7 +76,14 @@ finally {
 & $signtool sign /fd sha1 /ph /f $pfx $Out | Out-Host
 if ($LASTEXITCODE -ne 0) { throw "signtool failed ($LASTEXITCODE)" }
 $sig = Get-AuthenticodeSignature $Out
-if ($sig.Status -ne 'Valid') { throw "Signature of $Out is $($sig.Status)" }
+$testCert = New-Object Security.Cryptography.X509Certificates.X509Certificate2 $pfx
+if (-not $sig.SignerCertificate -or $sig.SignerCertificate.Thumbprint -ne $testCert.Thumbprint) {
+    throw "$Out is not signed with the test certificate $($testCert.Subject) (status $($sig.Status))"
+}
+# UnknownError: signed with the test certificate, but this host doesn't trust the Trellix test root
+# (build agents don't; test hosts install it). Any other status is a broken signature.
+if ($sig.Status -notin 'Valid', 'UnknownError') { throw "Signature of $Out is $($sig.Status): $($sig.StatusMessage)" }
+if ($sig.Status -ne 'Valid') { Write-Host "Signature: test certificate, root not trusted on this host ($($sig.StatusMessage))" }
 $sha = (Get-FileHash $Out).Hash
 "$sha  $(Split-Path $Out -Leaf)" | Set-Content "$Out.sha256"
 Write-Host "Fake-MA MSI: $Out ($([math]::Round((Get-Item $Out).Length / 1MB, 1)) MB, $($sig.SignerCertificate.Subject))"
