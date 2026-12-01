@@ -132,7 +132,9 @@ $agent = Join-Path $install 'bin\mxAgent.dll'
 if (-not (Test-Path $agent) -or -not [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($agent)).Contains('ma_stub.log')) {
     throw "$agent is missing or not linked against the fake MA SDK"
 }
-$fileVersion = (Get-Item $agent).VersionInfo.FileVersion
+# The numeric FILEVERSION (what Windows Installer compares); the FileVersion string is only "50.4.0".
+$vi = (Get-Item $agent).VersionInfo
+$fileVersion = '{0}.{1}.{2}.{3}' -f $vi.FileMajorPart, $vi.FileMinorPart, $vi.FileBuildPart, $vi.FilePrivatePart
 Write-Host "mxAgent.dll file version: $fileVersion"
 if ($BuildNumber -and $fileVersion -notmatch "\.$BuildNumber$") { throw "mxAgent.dll file version $fileVersion does not end in .$BuildNumber" }
 @{ xclient_commit =$xcCommit; ma_sdk_fake_repo = $MaSdkFakeRepo; ma_sdk_fake_commit = $fakeCommit } |
