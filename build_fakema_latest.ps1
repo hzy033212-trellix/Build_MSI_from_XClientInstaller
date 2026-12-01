@@ -68,10 +68,14 @@ try {
     Write-Host "Orbit msi  : $ArtifactoryUrl$($orbit.Path)"
     Write-Host "XCBins     : $ArtifactoryUrl$($source.XCBins)"
     Write-Host "XClient    : $($source.Branch) @ $($source.Commit)"
+    # XCBins folder b<build>.<n>: <build> is the build number Orbit's binaries carry (mxAgent.dll <a.b.c>.<build>).
+    if ($source.XCBins -notmatch '/b(\d+)\.\d+$') { throw "Can't read the build number from XCBins folder $($source.XCBins)" }
+    $xcbinsBuild = [int]$Matches[1]
+    Write-Host "Bin build  : $xcbinsBuild (stamped into the fake mxAgent.dll)"
 
     Write-Step "2/5 Fake-MA XClient at $($source.Commit)"
     $out = & (Join-Path $root 'fakema\Build-FakeXClient.ps1') -Commit $source.Commit -WorkDir $WorkDir `
-             -MaSdkFakeRepo $MaSdkFakeRepo -MaSdkFakeRef $MaSdkFakeRef | ForEach-Object { Write-Host $_; $_ }
+             -MaSdkFakeRepo $MaSdkFakeRepo -MaSdkFakeRef $MaSdkFakeRef -BuildNumber $xcbinsBuild | ForEach-Object { Write-Host $_; $_ }
     $xclientInstall = ($out | Where-Object { $_ -like 'XCLIENT_INSTALL=*' } | Select-Object -Last 1) -replace '^XCLIENT_INSTALL=', ''
     if (-not $xclientInstall) { throw 'Build-FakeXClient.ps1 did not report its install folder' }
     $fakeSource = Get-Content (Join-Path $xclientInstall 'fakema_source.json') -Raw | ConvertFrom-Json

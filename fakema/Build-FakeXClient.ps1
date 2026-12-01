@@ -25,7 +25,10 @@ param(
     [Parameter(Mandatory)][string]$WorkDir,
     [string]$XClientRepo   = 'https://github.trellix.com/unified-agent/XClient.git',
     [string]$MaSdkFakeRepo = 'https://github.trellix.com/zhengyu-huang/ma-sdk-fake.git',
-    [string]$MaSdkFakeRef  = 'main'
+    [string]$MaSdkFakeRef  = 'main',
+    # Build number stamped into the binaries (XClient's mxAgent\configure_version.cmake reads
+    # ORBIT_BUILD_NUMBER_ONLY): the XCBins build's, so the fake mxAgent.dll gets the file version of the one it replaces.
+    [ValidateRange(0, 65535)][int]$BuildNumber = 0
 )
 
 $ErrorActionPreference = 'Stop'
@@ -114,7 +117,14 @@ if (-not (Test-Path (Join-Path $conanHome '.conan.db')) -and $env:ARTIFACTORY_US
 
 Write-Step 'Fake-MA XClient build'
 $buildDir = Join-Path $WorkDir 'build'
-& cmd /c (Join-Path $here 'build\build.cmd') -XClientSource $xclient -FakeSdkSource $fake -BuildDir $buildDir
+$savedBuildNumber = $env:ORBIT_BUILD_NUMBER_ONLY   # on Orbit: this job's own number
+$env:ORBIT_BUILD_NUMBER_ONLY = "$BuildNumber"
+Write-Host "Version stamp: build number $BuildNumber (ORBIT_BUILD_NUMBER_ONLY)"
+try {
+    & cmd /c (Join-Path $here 'build\build.cmd') -XClientSource $xclient -FakeSdkSource $fake -BuildDir $buildDir
+} finally {
+    $env:ORBIT_BUILD_NUMBER_ONLY = $savedBuildNumber
+}
 if ($LASTEXITCODE -ne 0) { throw "fakema\build\build.cmd failed ($LASTEXITCODE); logs in $(Join-Path $here 'build\logs')" }
 
 $install = Join-Path $buildDir 'install'
@@ -122,6 +132,9 @@ $agent = Join-Path $install 'bin\mxAgent.dll'
 if (-not (Test-Path $agent) -or -not [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($agent)).Contains('ma_stub.log')) {
     throw "$agent is missing or not linked against the fake MA SDK"
 }
-@{ xclient_commit = $xcCommit; ma_sdk_fake_repo = $MaSdkFakeRepo; ma_sdk_fake_commit = $fakeCommit } |
+$fileVersion = (Get-Item $agent).VersionInfo.FileVersion
+Write-Host "mxAgent.dll file version: $fileVersion"
+if ($BuildNumber -and $fileVersion -notmatch "\.$BuildNumber$") { throw "mxAgent.dll file version $fileVersion does not end in .$BuildNumber" }
+@{ xclient_commit =$xcCommit; ma_sdk_fake_repo = $MaSdkFakeRepo; ma_sdk_fake_commit = $fakeCommit } |
     ConvertTo-Json | Set-Content (Join-Path $install 'fakema_source.json')
 "XCLIENT_INSTALL=$install"
