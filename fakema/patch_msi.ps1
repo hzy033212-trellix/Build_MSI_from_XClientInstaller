@@ -43,6 +43,8 @@ foreach ($a in 'WindowsInstaller', 'WindowsInstaller.Package', 'Compression', 'C
     Add-Type -Path (Join-Path $dtf "Microsoft.Deployment.$a.dll")
 }
 $pfx = Find-ConanFile 'UnifiedSigning' 'TrellixTestEnterprise.pfx'
+$pplPfx = Find-ConanFile 'UnifiedSigning' 'TrellixTestPPL.pfx'
+$testCert = New-Object Security.Cryptography.X509Certificates.X509Certificate2 $pfx
 $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\10.*\x64\signtool.exe" -ErrorAction SilentlyContinue |
             Sort-Object FullName | Select-Object -Last 1 -ExpandProperty FullName
 if (-not $signtool) { throw 'signtool.exe not found (Windows 10/11 SDK)' }
@@ -62,6 +64,20 @@ try {
     $src = Join-Path $work $file.SourcePath
     New-Item -ItemType Directory -Force -Path (Split-Path $src) | Out-Null
     Copy-Item $MxAgent $src
+    # Without MA, XClient checks the trust of its binaries before it starts the real-time driver event source
+    # ("Error initializing MPT events"; then only DNS events are collected and no file/process IOC matches).
+    # A local build signs mxAgent.dll as signcode_dev.cmake does; the Orbit agent's build leaves it unsigned.
+    if ((Get-AuthenticodeSignature $src).Status -eq 'NotSigned') {
+        foreach ($cert in $pfx, $pplPfx) {   # primary Test Enterprise, then Test PPL appended
+            & $signtool sign /as /fd sha256 /ph /f $cert $src | Out-Host
+            if ($LASTEXITCODE -ne 0) { throw "signtool failed on mxAgent.dll with $cert ($LASTEXITCODE)" }
+        }
+        Write-Host 'Signed mxAgent.dll with the Trellix Test Enterprise and Test PPL certificates'
+    }
+    $agentSigner = (Get-AuthenticodeSignature $src).SignerCertificate
+    if (-not $agentSigner -or $agentSigner.Thumbprint -ne $testCert.Thumbprint) {
+        throw "mxAgent.dll is not signed with the test certificate (signer: $($agentSigner.Subject))"
+    }
     Write-Host "Replacing $($file.TargetPath) in $(Split-Path $Out -Leaf) (rebuilds the cabinet, ~1 min)"
     $pkg.UpdateFiles([string[]]@('mxAgent.dll'))
     $pkg.SummaryInfo.RevisionNumber = [guid]::NewGuid().ToString('B').ToUpper()   # PackageCode
@@ -76,7 +92,6 @@ finally {
 & $signtool sign /fd sha1 /ph /f $pfx $Out | Out-Host
 if ($LASTEXITCODE -ne 0) { throw "signtool failed ($LASTEXITCODE)" }
 $sig = Get-AuthenticodeSignature $Out
-$testCert = New-Object Security.Cryptography.X509Certificates.X509Certificate2 $pfx
 if (-not $sig.SignerCertificate -or $sig.SignerCertificate.Thumbprint -ne $testCert.Thumbprint) {
     throw "$Out is not signed with the test certificate $($testCert.Subject) (status $($sig.Status))"
 }
