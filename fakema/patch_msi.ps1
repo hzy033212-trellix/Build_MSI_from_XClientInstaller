@@ -74,9 +74,12 @@ try {
         }
         Write-Host 'Signed mxAgent.dll with the Trellix Test Enterprise and Test PPL certificates'
     }
+    # Get-AuthenticodeSignature reports the primary signature on some Windows versions and the last appended
+    # one on others (Windows Server 2016: Test PPL), so accept either test certificate.
+    $testThumbprints = @($pfx, $pplPfx | ForEach-Object { (New-Object Security.Cryptography.X509Certificates.X509Certificate2 $_).Thumbprint })
     $agentSigner = (Get-AuthenticodeSignature $src).SignerCertificate
-    if (-not $agentSigner -or $agentSigner.Thumbprint -ne $testCert.Thumbprint) {
-        throw "mxAgent.dll is not signed with the test certificate (signer: $($agentSigner.Subject))"
+    if (-not $agentSigner -or $agentSigner.Thumbprint -notin $testThumbprints) {
+        throw "mxAgent.dll is not signed with the test certificates (signer: $($agentSigner.Subject))"
     }
     Write-Host "Replacing $($file.TargetPath) in $(Split-Path $Out -Leaf) (rebuilds the cabinet, ~1 min)"
     $pkg.UpdateFiles([string[]]@('mxAgent.dll'))
