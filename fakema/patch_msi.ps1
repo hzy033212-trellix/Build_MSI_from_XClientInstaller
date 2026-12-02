@@ -19,7 +19,11 @@ param(
     [Parameter(Mandatory)][string]$Msi,
     [Parameter(Mandatory)][string]$MxAgent,
     [Parameter(Mandatory)][string]$Out,
-    [string]$ConanHome = (Join-Path $env:USERPROFILE '.conan')
+    [string]$ConanHome = (Join-Path $env:USERPROFILE '.conan'),
+    # Test signatures put on an unsigned mxAgent.dll. Both: Test Enterprise, then Test PPL appended (as
+    # signcode_dev.cmake; passes on Windows 10/11). Enterprise: Test Enterprise only - on Windows Server 2016
+    # the appended PPL signature is the one Windows reports, and XClient's binary trust check fails there.
+    [ValidateSet('Both', 'Enterprise')][string]$MxAgentSignatures = 'Both'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -68,11 +72,13 @@ try {
     # ("Error initializing MPT events"; then only DNS events are collected and no file/process IOC matches).
     # A local build signs mxAgent.dll as signcode_dev.cmake does; the Orbit agent's build leaves it unsigned.
     if ((Get-AuthenticodeSignature $src).Status -eq 'NotSigned') {
-        foreach ($cert in $pfx, $pplPfx) {   # primary Test Enterprise, then Test PPL appended
+        $certs = if ($MxAgentSignatures -eq 'Both') { @($pfx, $pplPfx) } else { @($pfx) }   # primary Test Enterprise first
+        foreach ($cert in $certs) {
             & $signtool sign /as /fd sha256 /ph /f $cert $src | Out-Host
             if ($LASTEXITCODE -ne 0) { throw "signtool failed on mxAgent.dll with $cert ($LASTEXITCODE)" }
         }
-        Write-Host 'Signed mxAgent.dll with the Trellix Test Enterprise and Test PPL certificates'
+        Write-Host $(if ($MxAgentSignatures -eq 'Both') { 'Signed mxAgent.dll with the Trellix Test Enterprise and Test PPL certificates' }
+                     else { 'Signed mxAgent.dll with the Trellix Test Enterprise certificate only' })
     }
     # Get-AuthenticodeSignature reports the primary signature on some Windows versions and the last appended
     # one on others (Windows Server 2016: Test PPL), so accept either test certificate.

@@ -44,6 +44,8 @@ param(
     [string]$OutDir,
     [string]$MaSdkFakeRepo = 'https://github.trellix.com/zhengyu-huang/ma-sdk-fake.git',
     [string]$MaSdkFakeRef = 'main',
+    # Test signatures on the fake mxAgent.dll (fakema\patch_msi.ps1): Both (Enterprise + PPL) or Enterprise only.
+    [ValidateSet('Both', 'Enterprise')][string]$MxAgentSignatures = 'Both',
     # The WiX (DTF) and UnifiedSigning (test certificate) packages patch_msi.ps1 uses, as XClientInstaller pins them.
     [string[]]$PatchPackages = @('WiX/v3.11.2@UnifiedPackages/production', 'UnifiedSigning/v251021@UnifiedPackages/production')
 )
@@ -94,7 +96,7 @@ try {
     $orbitMsi = Join-Path $refDir ($orbit.Path -split '/')[-1]
     Get-Artifact $orbit.Path $orbitMsi $headers
     $msi = Join-Path $OutDir "xclient_fakema_$($orbit.Version)_x64.msi"
-    & (Join-Path $root 'fakema\patch_msi.ps1') -Msi $orbitMsi -MxAgent (Join-Path $xclientInstall 'bin\mxAgent.dll') -Out $msi -ConanHome $conanHome
+    & (Join-Path $root 'fakema\patch_msi.ps1') -Msi $orbitMsi -MxAgent (Join-Path $xclientInstall 'bin\mxAgent.dll') -Out $msi -ConanHome $conanHome -MxAgentSignatures $MxAgentSignatures
 
     Write-Step "4/5 Compare with Orbit $($orbit.Version)"
     $compareDir = Join-Path $WorkDir 'compare'   # holds both MSIs unpacked: kept out of OutDir
@@ -120,6 +122,7 @@ try {
         ma_sdk_fake_repo   = $fakeSource.ma_sdk_fake_repo
         ma_sdk_fake_commit = $fakeSource.ma_sdk_fake_commit
         differs_from_orbit = 'mxAgent.dll only (fake MA SDK); test-signed'
+        mxagent_signatures = $(if ($MxAgentSignatures -eq 'Both') { 'Trellix Test Enterprise + Trellix Test PPL' } else { 'Trellix Test Enterprise' })
     } | ConvertTo-Json | Set-Content (Join-Path $OutDir 'source.json')
     Get-Content (Join-Path $OutDir 'source.json') | Write-Host
 

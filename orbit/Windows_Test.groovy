@@ -24,6 +24,9 @@ properties(
             string(defaultValue         : 'main',
                     description         : 'Branch or commit of github.trellix.com/zhengyu-huang/ma-sdk-fake to build the fake MA SDK from',
                     name                : 'MA_SDK_FAKE_REF'),
+            choice(choices              : ['Both', 'Enterprise'],
+                    description         : 'Test signatures on the fake mxAgent.dll. Both: Trellix Test Enterprise + Test PPL (as XClient\'s own dev signing; passes on Windows 10/11). Enterprise: Test Enterprise only (for Windows Server 2016, where XClient\'s binary trust check fails with Both).',
+                    name                : 'MXAGENT_SIGNATURES'),
             string(defaultValue         : 'artifactory_trellix_cred',
                     description         : 'Jenkins username/password credential for artifactory.trellix.com (finds and downloads the Orbit msi and its build logs)',
                     name                : 'ARTIFACTORY_CRED_ID'),
@@ -124,7 +127,7 @@ buildnode('w2k16-unifiedendpoint-orbit')  {
 	                                              usernameVariable: 'GH_USER', passwordVariable: 'GH_TOKEN')]) {
 	                withEnv(ENV_VARS) {
 	                    // E:\fm: the XClient build needs a short path (MAX_PATH)
-	                    bat("build_fakema_latest.cmd -Version ${version} -MaSdkFakeRef ${fakeRef} -WorkDir E:\\fm -OutDir \"${outDir}\"")
+	                    bat("build_fakema_latest.cmd -Version ${version} -MaSdkFakeRef ${fakeRef} -MxAgentSignatures ${params.MXAGENT_SIGNATURES ?: 'Both'} -WorkDir E:\\fm -OutDir \"${outDir}\"")
 	                }
 	            }
 	        } finally {
