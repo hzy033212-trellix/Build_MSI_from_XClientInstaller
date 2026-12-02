@@ -27,6 +27,9 @@ properties(
             string(defaultValue         : 'artifactory_trellix_cred',
                     description         : 'Jenkins username/password credential for artifactory.trellix.com (finds and downloads the Orbit msi and its build logs)',
                     name                : 'ARTIFACTORY_CRED_ID'),
+            booleanParam(defaultValue   : false,
+                    description         : 'Before the build, run orbit/agent_probe.ps1: a read-only report of whether this agent could run xclient_win_razor itself (admin, session, OS, test roots, security software, disk, network). Shipped as agent_probe.txt in the zip.',
+                    name                : 'RUN_AGENT_PROBE'),
             string(defaultValue         : '',
                     description         : 'Enter an email to receive a notification if there is a failure',
                     name                : 'SEND_EMAIL'),
@@ -99,6 +102,15 @@ buildnode('w2k16-unifiedendpoint-orbit')  {
 	    dir(env.SOURCE_DIR) {
 	        String version = params.SOURCE_VERSION?.trim() ?: 'latest'
 	        String fakeRef = params.MA_SDK_FAKE_REF?.trim() ?: 'main'
+	        if (params.RUN_AGENT_PROBE) {
+	            // Read-only; never fails the job.
+	            withCredentials([usernamePassword(credentialsId: 'git_trellix_cred',
+	                                              usernameVariable: 'GH_USER', passwordVariable: 'GH_TOKEN')]) {
+	                withEnv(ENV_VARS) {
+	                    bat(returnStatus: true, script: "powershell -NoProfile -ExecutionPolicy Bypass -File orbit\\agent_probe.ps1 -Out \"${outDir}\\agent_probe.txt\"")
+	                }
+	            }
+	        }
 	        try {
 	            withCredentials([usernamePassword(credentialsId: params.ARTIFACTORY_CRED_ID,
 	                                              usernameVariable: 'ARTIFACTORY_USER', passwordVariable: 'ARTIFACTORY_TOKEN'),

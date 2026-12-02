@@ -1,0 +1,106 @@
+<#
+.SYNOPSIS
+    Reports whether this Orbit agent could run xclient_win_razor's tests itself. Changes nothing on the host.
+
+.DESCRIPTION
+    Read-only checks: account, admin rights and session; OS; Trellix test roots; security software (Defender,
+    MA/ENS, an installed XClient); free disk; and network reach through the proxy to what the tests and
+    setup.ps1 use (8.8.8.8, ipv6.google.com, github.com, github.trellix.com, Artifactory, the FireEye feeds,
+    the xclient_win_razor repo). Prints one line per check and writes them to -Out. Always exits 0.
+
+.EXAMPLE
+    powershell -ExecutionPolicy Bypass -File orbit\agent_probe.ps1 -Out build\agent_probe.txt
+#>
+[CmdletBinding()]
+param(
+    [string]$Out,
+    [string]$RazorRepo = 'https://github.com/hzy033212-trellix/xclient_win_razor.git'
+)
+
+$ErrorActionPreference = 'Continue'
+[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+$lines = New-Object System.Collections.Generic.List[string]
+function Report([string]$Name, $Value) { $l = '{0,-28}: {1}' -f $Name, $Value; $lines.Add($l); Write-Host $l }
+function Try-Get([scriptblock]$Block) { try { & $Block } catch { "ERROR $($_.Exception.Message)" } }
+
+Write-Host '=== Agent probe (read-only)'
+
+# Account and session
+$id = [Security.Principal.WindowsIdentity]::GetCurrent()
+Report 'Account' $id.Name
+Report 'Administrator (elevated)' ([Security.Principal.WindowsPrincipal]$id).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+Report 'Session id' (Get-Process -Id $PID).SessionId
+Report 'Interactive user session' (Try-Get { $q = (& quser 2>$null); if ($q) { ($q | Select-Object -Skip 1) -join ' | ' } else { 'none' } })
+Report 'Jenkins agent as service' (Try-Get { $s = Get-CimInstance Win32_Service | Where-Object { $_.PathName -match 'java|jenkins|agent\.jar' } | Select-Object -First 1; if ($s) { "$($s.Name) as $($s.StartName)" } else { 'not found (not a service?)' } })
+
+# OS
+$os = Get-CimInstance Win32_OperatingSystem
+Report 'OS' "$($os.Caption) $($os.Version) build $($os.BuildNumber)"
+Report 'Product type' $(switch ($os.ProductType) { 1 { 'workstation' } 2 { 'domain controller' } 3 { 'server' } default { $os.ProductType } })
+Report 'PowerShell' $PSVersionTable.PSVersion
+Report 'Reboot pending' ((Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending') -or
+                          [bool](Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager' -Name PendingFileRenameOperations -ErrorAction SilentlyContinue))
+Report 'Test signing (bcdedit)' (Try-Get { ((& bcdedit /enum '{current}' 2>$null) | Select-String 'testsigning') -replace '\s+', ' ' })
+
+# Trellix test roots (the fake-MA MSI and mxAgent.dll are test-signed)
+foreach ($store in 'Root', 'TrustedPublisher') {
+    $c = @(Get-ChildItem "Cert:\LocalMachine\$store" | Where-Object Subject -like 'CN=Trellix Test*' | ForEach-Object { $_.Subject -replace '^CN=' })
+    Report "Trellix Test certs ($store)" $(if ($c) { $c -join ', ' } else { 'none' })
+}
+
+# Security software
+Report 'Defender' (Try-Get { $m = Get-MpComputerStatus; "AV $($m.AntivirusEnabled), real-time $($m.RealTimeProtectionEnabled), tamper $($m.IsTamperProtected)" })
+Report 'McAfee/Trellix Agent (MA)' $(if (Test-Path 'C:\Program Files\McAfee\Agent\cmdagent.exe') { 'INSTALLED' } else { 'not installed' })
+Report 'MA registry key' $(if (Test-Path 'HKLM:\SOFTWARE\WOW6432Node\McAfee\Agent') { 'present' } else { 'absent' })
+Report 'XClient installed' $(if (Test-Path 'C:\Program Files\Trellix\XClient\xclient.exe') { 'YES' } else { 'no' })
+$mfe = @(Get-CimInstance Win32_SystemDriver | Where-Object Name -like 'mfe*' | ForEach-Object { "$($_.Name)($($_.State))" })
+Report 'mfe* kernel drivers' $(if ($mfe) { $mfe -join ' ' } else { 'none' })
+$av = @(Try-Get { Get-CimInstance Win32_Product -Filter "Name like '%McAfee%' or Name like '%Trellix%' or Name like '%Endpoint Security%'" | ForEach-Object Name })
+Report 'McAfee/Trellix products' $(if ($av) { $av -join ', ' } else { 'none' })
+Report 'File system filters' (Try-Get { ((& fltmc filters 2>$null) | Select-Object -Skip 3 | ForEach-Object { ($_ -split '\s+')[0] } | Where-Object { $_ }) -join ' ' })
+
+# Disk
+foreach ($d in Get-CimInstance Win32_LogicalDisk -Filter 'DriveType=3') {
+    Report "Disk $($d.DeviceID) free" ('{0:N1} GB of {1:N1} GB' -f ($d.FreeSpace / 1GB), ($d.Size / 1GB))
+}
+
+# Tools the tests would otherwise download
+Report 'C:\nwr exists' (Test-Path 'C:\nwr')
+Report 'python' (Try-Get { (& python --version 2>&1) -join ' ' })
+Report 'git' (Try-Get { (& git --version 2>&1) -join ' ' })
+
+# Network (the tests' own targets, then setup.ps1's downloads through the proxy)
+Report 'Proxy (HTTPS_PROXY)' $env:HTTPS_PROXY
+Report 'TCP 8.8.8.8:80 direct' (Try-Get { $c = New-Object Net.Sockets.TcpClient; $ok = $c.ConnectAsync('8.8.8.8', 80).Wait(5000); $c.Close(); $ok })
+Report 'UDP/ICMP 8.8.8.8 ping' (Try-Get { (New-Object Net.NetworkInformation.Ping).Send('8.8.8.8', 3000).Status })
+Report 'DNS www.google.com' (Try-Get { ([Net.Dns]::GetHostAddresses('www.google.com') | Select-Object -First 2) -join ' ' })
+Report 'DNS ipv6.google.com (AAAA)' (Try-Get { ([Net.Dns]::GetHostAddresses('ipv6.google.com') | Select-Object -First 1) -join ' ' })
+Report 'IPv6 global address' (Try-Get { $a = Get-NetIPAddress -AddressFamily IPv6 -ErrorAction Stop | Where-Object { $_.PrefixOrigin -ne 'WellKnown' -and $_.IPAddress -notlike 'fe80*' -and $_.IPAddress -ne '::1' }; if ($a) { ($a.IPAddress) -join ' ' } else { 'none' } })
+foreach ($u in 'https://www.google.com', 'https://github.com', 'https://github.trellix.com',
+               'https://artifactory.trellix.com/artifactory/api/system/ping', 'https://artifactory.eng.fireeye.com/Agent-Tools/WinTools/') {
+    foreach ($via in 'direct', 'proxy') {
+        Report "HTTP $via $(([uri]$u).Host)" (Try-Get {
+            $p = @{ Uri = $u; UseBasicParsing = $true; TimeoutSec = 15; Method = 'Head' }
+            if ($via -eq 'proxy') { if (-not $env:HTTPS_PROXY) { return 'no proxy set' }; $p.Proxy = $env:HTTPS_PROXY }
+            try { (Invoke-WebRequest @p).StatusCode } catch { if ($_.Exception.Response) { [int]$_.Exception.Response.StatusCode } else { throw } }
+        })
+    }
+}
+# The xclient_win_razor repo, with the job's GitHub credential if set (as an HTTP header, not stored)
+Report 'xclient_win_razor ls-remote' (Try-Get {
+    $auth = @()
+    if ($env:GH_USER -and $env:GH_TOKEN) {
+        $b = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes("$($env:GH_USER):$($env:GH_TOKEN)"))
+        $auth = @('-c', 'credential.helper=', '-c', "http.extraHeader=Authorization: Basic $b")
+    }
+    $env:GIT_TERMINAL_PROMPT = '0'
+    $r = & git @auth ls-remote --heads $RazorRepo main 2>&1
+    if ($LASTEXITCODE -eq 0) { "OK $(($r | Select-Object -First 1) -replace '\s+refs.*')" } else { "FAILED ($LASTEXITCODE): $(($r | Select-Object -Last 1))" }
+})
+
+if ($Out) {
+    New-Item -ItemType Directory -Force -Path (Split-Path $Out) | Out-Null
+    $lines | Set-Content $Out
+    Write-Host "Probe written to $Out"
+}
+exit 0
