@@ -854,7 +854,8 @@ def prepare_ioc_environment():
     """
     refresh_hxsim_source()
     require_dependencies()
-    if ma_installed():
+    # -IgnoreMA (run_tests.ps1): a real MA is installed but the msi is already fake-MA; nothing to swap.
+    if ma_installed() and os.environ.get("XCLIENT_IGNORE_MA") != "1":
         install_fake_ma_binaries()
     reset_hxsim()
     generate_pki()

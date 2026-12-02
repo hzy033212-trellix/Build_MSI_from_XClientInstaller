@@ -56,6 +56,14 @@
     fake-MA build's mxAgent.dll, mxCore.dll and xclient.exe (-FakeMaBin), and then
     uses the stub policy as without MA. MA is uninstalled at cleanup.
 
+.PARAMETER IgnoreMA
+    For a fake-MA msi on a host where a real MA is already installed and must stay (e.g. Orbit build
+    agents, whose image has an ePO-managed Trellix Agent). The fake-MA mxAgent.dll never talks to MA,
+    so the run is the same as without MA except: pre-flight accepts the installed MA and its
+    registry key; no fake key is added (the real key satisfies the installer); the stub policy is
+    still seeded, so XClient's policy comes from HXSim, not from MA; MA and its key are left as they
+    are at cleanup. Not with -WithMA.
+
 .PARAMETER FakeMaBin
     With -WithMA: folder holding the fake-MA build's mxAgent.dll, mxCore.dll and
     xclient.exe. Default: this repo's fake-MA build (NWR_ROOT\fakema\build\install\bin, made by
@@ -87,6 +95,7 @@ param(
     [string]$SourceVersion,
     [string]$Label,
     [switch]$WithMA,
+    [switch]$IgnoreMA,
     [switch]$KeepInstalled,
     [switch]$Cleanup,
     [string]$FakeMaBin,
@@ -194,8 +203,16 @@ if ($Cleanup) {
     if ($installed.Count -and -not $reuse) {
         Fail-Preflight "XClient is already installed ($($installed -join ', ')) and is not a kept install of this msi; uninstall it first (or run with -Cleanup)."
     }
-    if (-not $reuse -and (Test-Path $cmdagent)) { Fail-Preflight "MA is installed ($cmdagent); uninstall it first - the tests run XClient without MA." }
-    if (Test-Path 'HKLM:\SOFTWARE\WOW6432Node\McAfee\Agent') {
+    if ($IgnoreMA -and $WithMA) { Fail-Preflight '-IgnoreMA and -WithMA exclude each other.' }
+    if ($IgnoreMA) {
+        $maState = if (Test-Path $cmdagent) { "installed ($cmdagent)" } else { 'not installed' }
+        Write-Host "MA         : $maState - ignored (-IgnoreMA); the fake-MA mxAgent.dll does not use it" -ForegroundColor Yellow
+        if (-not (Test-Path $cmdagent) -and -not (Test-Path 'HKLM:\SOFTWARE\WOW6432Node\McAfee\Agent')) {
+            Fail-Preflight '-IgnoreMA, but no MA and no MA registry key: run without -IgnoreMA (the fake key is added then).'
+        }
+    }
+    if (-not $reuse -and -not $IgnoreMA -and (Test-Path $cmdagent)) { Fail-Preflight "MA is installed ($cmdagent); uninstall it first - the tests run XClient without MA (or use -IgnoreMA)." }
+    if (-not $IgnoreMA -and (Test-Path 'HKLM:\SOFTWARE\WOW6432Node\McAfee\Agent')) {
         if ($null -eq (Get-ItemProperty 'HKLM:\SOFTWARE\WOW6432Node\McAfee\Agent' -Name FakeForXClient -ErrorAction SilentlyContinue)) {
             Fail-Preflight 'a real MA registry key exists (HKLM\SOFTWARE\WOW6432Node\McAfee\Agent).'
         }
@@ -296,6 +313,7 @@ try {
     # -----------------------------------------------------------------------
     $env:XCLIENT_VERSION = $version
     $env:XCLIENT_WITH_MA = if ($WithMA) { '1' } else { '0' }
+    $env:XCLIENT_IGNORE_MA = if ($IgnoreMA) { '1' } else { '0' }   # conftest.py: don't require MA to be absent
     $env:XCLIENT_FAKE_MA_BIN = $FakeMaBin
     # Read by conftest.py: reuse the running HXSim / leave it running at the end.
     $env:XCLIENT_REUSE = if ($reuse) { '1' } else { '0' }
@@ -317,9 +335,13 @@ try {
         if (-not (Test-Path $cmdagent)) { throw "MA did not install ($cmdagent missing)" }
         Write-Host "MA installed: $cmdagent"
     } else {
-        Write-Step '2. Add the fake MA registry key'
-        & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $keyTool -Enable
-        if ($LASTEXITCODE -ne 0) { throw "fake_ma_key.ps1 -Enable failed ($LASTEXITCODE)" }
+        if ($IgnoreMA) {
+            Write-Step '2. Real MA present (-IgnoreMA): no fake MA key; seed the stub policy'
+        } else {
+            Write-Step '2. Add the fake MA registry key'
+            & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $keyTool -Enable
+            if ($LASTEXITCODE -ne 0) { throw "fake_ma_key.ps1 -Enable failed ($LASTEXITCODE)" }
+        }
 
         # Seed the key-less stub policy before the install. With no MA, this file is the only policy
         # source, and XClient's self-protection would otherwise lock it (and its folder) so HXSim
@@ -338,11 +360,11 @@ try {
     # 3. Install without MA
     # -----------------------------------------------------------------------
     if (-not $reuse) {
-        Write-Step $(if ($WithMA) { '3. Install the msi (with MA)' } else { '3. Install the msi (no MA on the host)' })
+        Write-Step $(if ($WithMA) { '3. Install the msi (with MA)' } elseif ($IgnoreMA) { '3. Install the msi (MA on the host, ignored)' } else { '3. Install the msi (no MA on the host)' })
         $rc = Invoke-Msiexec "/i `"$Msi`"" (Join-Path $logDir 'install.log')
         Write-Host "msiexec /i exit code: $rc"
         if ($rc -ne 0 -and $rc -ne 3010) { throw "msi install failed ($rc); see $logDir\install.log" }
-        if (-not $WithMA -and (Test-Path $cmdagent)) { throw 'MA appeared after the install; expected none.' }
+        if (-not $WithMA -and -not $IgnoreMA -and (Test-Path $cmdagent)) { throw 'MA appeared after the install; expected none.' }
 
         $deadline = (Get-Date).AddSeconds(180)
         # Only SERVICE until a policy enables Eventor: the stub policy HXSim provisioning drops.
@@ -426,10 +448,15 @@ finally {
             if (Test-Path $cmdagent) { $cleanupProblems.Add("MA still installed ($cmdagent)") }
         }
 
-        & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $keyTool -Disable
-        if ($LASTEXITCODE -ne 0) { $cleanupProblems.Add("fake_ma_key.ps1 -Disable failed ($LASTEXITCODE)") }
+        if ($IgnoreMA) {
+            # The real MA and its key stay as they were.
+            Write-Host "MA left as found (-IgnoreMA): $(if (Test-Path $cmdagent) { 'installed' } else { 'not installed' })"
+        } else {
+            & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $keyTool -Disable
+            if ($LASTEXITCODE -ne 0) { $cleanupProblems.Add("fake_ma_key.ps1 -Disable failed ($LASTEXITCODE)") }
 
-        if (Test-Path 'HKLM:\SOFTWARE\WOW6432Node\McAfee\Agent') { $cleanupProblems.Add('MA registry key still present') }
+            if (Test-Path 'HKLM:\SOFTWARE\WOW6432Node\McAfee\Agent') { $cleanupProblems.Add('MA registry key still present') }
+        }
         $left = Get-InstalledXClient $upgradeCode
         if ($left.Count) { $cleanupProblems.Add("XClient still installed: $($left -join ', ')") }
         if (Test-Path (Join-Path $env:ProgramFiles 'Trellix\XClient\xclient.exe')) { $cleanupProblems.Add('xclient.exe still present') }

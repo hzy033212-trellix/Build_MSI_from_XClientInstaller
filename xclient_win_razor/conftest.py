@@ -40,6 +40,8 @@ logger = logging.getLogger("tests")
 
 # run_tests.ps1 -WithMA: XClient (the Orbit msi) runs with MA, which delivers its policy.
 WITH_MA = os.environ.get("XCLIENT_WITH_MA") == "1"
+# run_tests.ps1 -IgnoreMA: a real MA is installed (e.g. Orbit agents) but the fake-MA XClient doesn't use it.
+IGNORE_MA = os.environ.get("XCLIENT_IGNORE_MA") == "1"
 
 
 def pytest_sessionstart(session):
@@ -174,6 +176,9 @@ def side_loading_setup():
     (or with it, for run_tests.ps1 -WithMA)."""
     if WITH_MA:
         assert ma_installed(), "-WithMA run but MA is not installed ({})".format(paths.MCAFEE_AGENT_EXE)
+    elif IGNORE_MA:
+        logger.info("MA %s on this host; ignored (-IgnoreMA), the fake-MA XClient doesn't use it",
+                    "installed" if ma_installed() else "not installed")
     else:
         assert not ma_installed(), "MA is installed ({}); this run must show XClient works without it".format(
             paths.MCAFEE_AGENT_EXE)
