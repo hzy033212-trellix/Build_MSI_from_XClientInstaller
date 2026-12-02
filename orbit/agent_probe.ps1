@@ -40,7 +40,17 @@ Report 'Product type' $(switch ($os.ProductType) { 1 { 'workstation' } 2 { 'doma
 Report 'PowerShell' $PSVersionTable.PSVersion
 Report 'Reboot pending' ((Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending') -or
                           [bool](Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager' -Name PendingFileRenameOperations -ErrorAction SilentlyContinue))
-Report 'Test signing (bcdedit)' (Try-Get { ((& bcdedit /enum '{current}' 2>$null) | Select-String 'testsigning') -replace '\s+', ' ' })
+# Each pending rename on its own line: xclient_win_razor refuses to start if one involves \drivers\mfe, McAfee or Trellix.
+$pending = @((Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager' -Name PendingFileRenameOperations -ErrorAction SilentlyContinue).PendingFileRenameOperations | Where-Object { $_ })
+Report 'Pending file renames' $pending.Count
+$pending | Select-Object -First 30 | ForEach-Object { Report '  pending' $_ }
+Report 'Pending rename blocks razor' ([bool]($pending | Where-Object { $_ -match '\\drivers\\mfe|McAfee|Trellix' }))
+Report 'CBS RebootPending' (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending')
+Report 'WU RebootRequired' (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired')
+$bcd = (& bcdedit /enum '{current}' 2>$null)
+Report 'bcdedit testsigning' $(($bcd | Select-String 'testsigning') -replace '\s+', ' '; if (-not ($bcd | Select-String 'testsigning')) { 'not set (off)' })
+Report 'bcdedit nointegritychecks' $(if ($bcd | Select-String 'nointegritychecks') { ($bcd | Select-String 'nointegritychecks') -replace '\s+', ' ' } else { 'not set (off)' })
+Report 'Secure Boot' (Try-Get { Confirm-SecureBootUEFI -ErrorAction Stop })
 
 # Trellix test roots (the fake-MA MSI and mxAgent.dll are test-signed)
 foreach ($store in 'Root', 'TrustedPublisher') {
@@ -52,6 +62,27 @@ foreach ($store in 'Root', 'TrustedPublisher') {
 Report 'Defender' (Try-Get { $m = Get-MpComputerStatus; "AV $($m.AntivirusEnabled), real-time $($m.RealTimeProtectionEnabled), tamper $($m.IsTamperProtected)" })
 Report 'McAfee/Trellix Agent (MA)' $(if (Test-Path 'C:\Program Files\McAfee\Agent\cmdagent.exe') { 'INSTALLED' } else { 'not installed' })
 Report 'MA registry key' $(if (Test-Path 'HKLM:\SOFTWARE\WOW6432Node\McAfee\Agent') { 'present' } else { 'absent' })
+# Whether MA could be removed before a no-MA test (read-only: nothing is uninstalled).
+$maDir = 'C:\Program Files\McAfee\Agent'
+if (Test-Path "$maDir\cmdagent.exe") {
+    Report 'MA FrmInst.exe' $(foreach ($p in "$maDir\x86\FrmInst.exe", "$maDir\FrmInst.exe") { if (Test-Path $p) { $p; break } })
+    $ma = Get-ItemProperty 'HKLM:\SOFTWARE\WOW6432Node\McAfee\Agent' -ErrorAction SilentlyContinue
+    foreach ($n in 'AgentVersion', 'AgentMode', 'ePOServerList', 'LastASCTime', 'Installed Path') {
+        if ($ma -and $null -ne $ma.$n) { Report "MA reg $n" $ma.$n }
+    }
+    # cmdagent -i: agent info (mode, ePO server, last contact); output is plain text.
+    $info = Try-Get { & "$maDir\cmdagent.exe" -i 2>&1 }
+    $info | Where-Object { $_ -match 'Version|Mode|Server|Policy|Guid|Communication|Status|Managed' } | Select-Object -First 12 |
+        ForEach-Object { Report '  cmdagent -i' ($_.ToString().Trim()) }
+    Report 'MA services' ((Get-Service | Where-Object { $_.Name -match '^(masvc|macmnsvc|mfemms|mfefire|mfevtp|mfetp|McAfeeFramework|xagt|dxlsvc|DXL)' } |
+        ForEach-Object { "$($_.Name)($($_.Status),$($_.StartType))" }) -join ' ')
+    # Self protection: Access Protection keeps the MA folder and services from being changed.
+    Report 'MA self-protection driver' $(if (Get-CimInstance Win32_SystemDriver | Where-Object { $_.Name -in 'mfeaack', 'mfehidk' -and $_.State -eq 'Running' }) { 'running' } else { 'none running' })
+    $sp = Get-ItemProperty 'HKLM:\SOFTWARE\WOW6432Node\McAfee\SystemCore\VSCore\On Access Scanner\BehaviourBlocking' -ErrorAction SilentlyContinue
+    Report 'VSCore AP setting' $(if ($sp) { "APEnabled=$($sp.APEnabled)" } else { 'no VSCore AP key' })
+    $prod = Get-CimInstance Win32_Product -Filter "Name like 'Trellix Agent%' or Name like 'McAfee Agent%'" -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($prod) { Report 'MA product' "$($prod.Name) $($prod.Version) $($prod.IdentifyingNumber)" }
+}
 Report 'XClient installed' $(if (Test-Path 'C:\Program Files\Trellix\XClient\xclient.exe') { 'YES' } else { 'no' })
 $mfe = @(Get-CimInstance Win32_SystemDriver | Where-Object Name -like 'mfe*' | ForEach-Object { "$($_.Name)($($_.State))" })
 Report 'mfe* kernel drivers' $(if ($mfe) { $mfe -join ' ' } else { 'none' })
