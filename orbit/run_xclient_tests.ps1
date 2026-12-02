@@ -50,7 +50,9 @@ catch {
 $realMa = (Test-Path 'C:\Program Files\McAfee\Agent\cmdagent.exe') -or
           ((Test-Path 'HKLM:\SOFTWARE\WOW6432Node\McAfee\Agent') -and
            $null -eq (Get-ItemProperty 'HKLM:\SOFTWARE\WOW6432Node\McAfee\Agent' -Name FakeForXClient -ErrorAction SilentlyContinue))
-$maArgs = if ($realMa) { @('-IgnoreMA') } else { @() }
+# @(...) around the if: an if-expression unrolls a one-element array into a string, and splatting a string
+# into powershell.exe passes garbage (it then exits 2 without running run_tests.ps1).
+$maArgs = @(if ($realMa) { '-IgnoreMA' })
 Write-Step "xclient_win_razor\run_tests.ps1 $($maArgs -join ' ')"
 $logsBefore = @(Get-ChildItem (Join-Path $razor 'logs') -Directory -ErrorAction SilentlyContinue | ForEach-Object FullName)
 & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $razor 'run_tests.ps1') -Msi $msi.FullName @maArgs -Label $Label -Tests $Tests

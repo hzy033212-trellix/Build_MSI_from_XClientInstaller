@@ -465,7 +465,7 @@ finally {
             foreach ($c in $cleanupProblems) { Write-Host "CLEANUP PROBLEM: $c" -ForegroundColor Red }
             $failures.Add('cleanup incomplete')
         } else {
-            Write-Host 'Host restored: no MA key, no XClient.' -ForegroundColor Green
+            Write-Host $(if ($IgnoreMA) { 'Host restored: no XClient; MA left as found.' } else { 'Host restored: no MA key, no XClient.' }) -ForegroundColor Green
             if (Test-Path $keptFile) { Remove-Item $keptFile -Force }
         }
     }
