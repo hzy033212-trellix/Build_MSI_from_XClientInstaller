@@ -421,6 +421,27 @@ finally {
         Write-Step '5. Cleanup'
         $cleanupProblems = New-Object System.Collections.Generic.List[string]
 
+        # XClient's own log and state go with the uninstall: keep a copy for diagnosis (best effort).
+        $xcData = Join-Path $env:ProgramData 'Trellix\XClient'
+        $xcKeep = Join-Path $logDir 'xclient'
+        if (Test-Path $xcData) {
+            New-Item -ItemType Directory -Force -Path $xcKeep | Out-Null
+            foreach ($f in 'xlog.db', 'xlog.db-wal', 'xlog.db-shm', 'ma_stub.log', 'ma_stub_policy.xml', 'ppl.log') {
+                $src = Join-Path $xcData $f
+                if (Test-Path $src) {
+                    try { Copy-Item $src $xcKeep -Force -ErrorAction Stop } catch { Write-Host "  not copied: $f ($($_.Exception.Message))" -ForegroundColor Yellow }
+                }
+            }
+            Copy-Item (Join-Path $env:windir 'Temp\TrellixLogs') (Join-Path $xcKeep 'TrellixLogs') -Recurse -Force -ErrorAction SilentlyContinue
+            & {
+                '== fltmc filters'; & fltmc filters 2>&1
+                '== mfe* drivers'; Get-CimInstance Win32_SystemDriver | Where-Object Name -like 'mfe*' | ForEach-Object { "$($_.Name) $($_.State) $($_.StartMode) $($_.PathName)" }
+                '== xclient.exe processes'; Get-CimInstance Win32_Process -Filter "Name='xclient.exe'" | ForEach-Object { "$($_.ProcessId) $($_.CommandLine)" }
+                '== OS'; (Get-CimInstance Win32_OperatingSystem | ForEach-Object { "$($_.Caption) $($_.BuildNumber)" })
+            } 2>&1 | Out-File (Join-Path $xcKeep 'host_state.txt') -Encoding utf8
+            Write-Host "XClient logs kept: $xcKeep ($(@(Get-ChildItem $xcKeep -Recurse -File).Count) files)"
+        }
+
         try {
             Invoke-RepoPython "from tests.util import hxsim_ioc; hxsim_ioc.stop_all_hxsim(); print('HXSim stopped')"
         } catch { $cleanupProblems.Add("stopping HXSim: $($_.Exception.Message)") }
