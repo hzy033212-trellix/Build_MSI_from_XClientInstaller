@@ -433,6 +433,15 @@ finally {
                 }
             }
             Copy-Item (Join-Path $env:windir 'Temp\TrellixLogs') (Join-Path $xcKeep 'TrellixLogs') -Recurse -Force -ErrorAction SilentlyContinue
+            # xlog.db is encrypted with a key in XClient's agent store on this host: export it as text here.
+            $xcExe = Join-Path $env:ProgramFiles 'Trellix\XClient\xclient.exe'
+            if (Test-Path $xcExe) {
+                $xlogTxt = Join-Path $xcKeep 'xlog.txt'
+                $p = Start-Process $xcExe -ArgumentList '--log-export-stdout' -NoNewWindow -PassThru `
+                         -RedirectStandardOutput $xlogTxt -RedirectStandardError (Join-Path $xcKeep 'xlog_export.err')
+                if (-not $p.WaitForExit(180000)) { $p.Kill(); Write-Host 'xclient --log-export-stdout: stopped after 180 s' -ForegroundColor Yellow }
+                Write-Host "xclient --log-export-stdout exit code: $($p.ExitCode) ($([math]::Round((Get-Item $xlogTxt).Length / 1KB)) KB)"
+            }
             & {
                 '== fltmc filters'; & fltmc filters 2>&1
                 '== mfe* drivers'; Get-CimInstance Win32_SystemDriver | Where-Object Name -like 'mfe*' | ForEach-Object { "$($_.Name) $($_.State) $($_.StartMode) $($_.PathName)" }
