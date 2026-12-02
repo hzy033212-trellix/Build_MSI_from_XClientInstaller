@@ -30,6 +30,12 @@ properties(
             booleanParam(defaultValue   : false,
                     description         : 'Before the build, run orbit/agent_probe.ps1: a read-only report of whether this agent could run xclient_win_razor itself (admin, session, OS, test roots, security software, disk, network). Shipped as agent_probe.txt in the zip.',
                     name                : 'RUN_AGENT_PROBE'),
+            booleanParam(defaultValue   : false,
+                    description         : 'After the build, run the vendored xclient_win_razor tests on the fake-MA MSI on this agent (orbit/run_xclient_tests.ps1; the agent image\'s Trellix Agent is left alone: -IgnoreMA). Adds about 75 minutes. Test failures make the build UNSTABLE; the MSI is uploaded either way, with test_logs/ in the zip.',
+                    name                : 'RUN_TESTS'),
+            string(defaultValue         : 'tests',
+                    description         : 'With RUN_TESTS: pytest selection (comma-separated), e.g. tests/test_ioc_alerts/test_ioc_process.py for a quick check. Default: all tests.',
+                    name                : 'TESTS'),
             string(defaultValue         : '',
                     description         : 'Enter an email to receive a notification if there is a failure',
                     name                : 'SEND_EMAIL'),
@@ -124,6 +130,28 @@ buildnode('w2k16-unifiedendpoint-orbit')  {
 	        } finally {
 	            // Ship the fake-MA build logs with the outputs, also when it failed (ziputils takes a single input path).
 	            bat(returnStatus: true, script: "if exist fakema\\build\\logs xcopy /E /I /Y /Q fakema\\build\\logs \"${outDir}\\logs\"")
+	        }
+
+	        if (params.RUN_TESTS) {
+	            // The vendored xclient_win_razor tests on the MSI just built, on this agent. Test failures
+	            // make the build UNSTABLE, not FAILED: the MSI is still uploaded, with test_logs/ in the zip.
+	            String tests = params.TESTS?.trim() ?: 'tests'
+	            withCredentials([usernamePassword(credentialsId: params.ARTIFACTORY_CRED_ID,
+	                                              usernameVariable: 'ARTIFACTORY_USER', passwordVariable: 'ARTIFACTORY_TOKEN'),
+	                             usernamePassword(credentialsId: 'git_trellix_cred',
+	                                              usernameVariable: 'GH_USER', passwordVariable: 'GH_TOKEN')]) {
+	                withEnv(ENV_VARS + ['NWR_ROOT=E:\\nwr']) {
+	                    int rc = bat(returnStatus: true, script: "set \"XCLIENT_GITHUB_TOKEN=%GH_TOKEN%\" && powershell -NoProfile -ExecutionPolicy Bypass -File orbit\\run_xclient_tests.ps1 -OutDir \"${outDir}\" -Tests \"${tests}\" -Label orbit_${env.ORBIT_BUILD_NUMBER_ONLY}")
+	                    if (rc != 0) {
+	                        unstable("xclient_win_razor tests: run_xclient_tests.ps1 exit code ${rc} (2 = tests not started); see test_logs/ in the zip")
+	                    }
+	                }
+	            }
+	            try {
+	                junit(allowEmptyResults: true, testResults: 'build/RelWithDebInfo-fakema/output/test_logs/junit.xml')
+	            } catch (err) {
+	                log.info("INFO: junit report not published: ${err}")
+	            }
 	        }
 	    }
 

@@ -152,6 +152,30 @@ removes the marked fake key, never a real MA key.
 
 Details, design choices and problems solved: [FAKE_MA_MSI.md](FAKE_MA_MSI.md).
 
+### All tests, in the Orbit job (`RUN_TESTS`)
+
+`xclient_win_razor/` is a vendored copy of github.com/hzy033212-trellix/xclient_win_razor (commit `c451de4`, plain
+copy) with one addition, `run_tests.ps1 -IgnoreMA` (commit `bfce7fb`): Orbit agents come with an ePO-managed Trellix
+Agent, which the fake-MA XClient never uses, so it is left installed and untouched.
+
+With the job parameter **RUN_TESTS** (default off), after the MSI is built and checked,
+`orbit/run_xclient_tests.ps1` runs `xclient_win_razor\setup.ps1 -TestsOnly` (Python, Git, venv under `E:\nwr`)
+and `run_tests.ps1 -Msi <the new msi> -IgnoreMA -Tests <TESTS>` on the agent, about 75 minutes for all tests.
+Test failures make the build UNSTABLE; the MSI is uploaded either way and the zip gets `test_logs/` (junit.xml,
+pytest.log, install logs, audit results). **TESTS** selects tests, e.g.
+`tests/test_ioc_alerts/test_ioc_process.py` for a quick check.
+
+The same on any host (Administrator, `ARTIFACTORY_USER`/`ARTIFACTORY_TOKEN` set):
+`powershell -ExecutionPolicy Bypass -File orbit\run_xclient_tests.ps1 -OutDir <folder with the msi>`. It passes
+`-IgnoreMA` only when a real MA is installed; without one, `run_tests.ps1` adds its fake MA key as usual.
+
+To take it out again: leave RUN_TESTS off, or revert the commits that add it (`git revert` the RUN_TESTS commit,
+`bfce7fb` and `c451de4`).
+
+The **RUN_AGENT_PROBE** parameter (default off) runs `orbit/agent_probe.ps1` first: a read-only report of the agent
+(admin rights, session, OS, signing options, test roots, MA and other security software, pending reboot, disk,
+network), shipped as `agent_probe.txt` in the zip.
+
 ## Notes
 
 - The MSI is signed with the **test certificate** (`CN=Trellix Test Enterprise`). It installs only on machines
