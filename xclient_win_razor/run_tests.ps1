@@ -444,7 +444,16 @@ finally {
             }
             & {
                 '== fltmc filters'; & fltmc filters 2>&1
-                '== mfe* drivers'; Get-CimInstance Win32_SystemDriver | Where-Object Name -like 'mfe*' | ForEach-Object { "$($_.Name) $($_.State) $($_.StartMode) $($_.PathName)" }
+                '== mfe* drivers (name state start file-version path)'
+                Get-CimInstance Win32_SystemDriver | Where-Object Name -like 'mfe*' | ForEach-Object {
+                    $sys = Join-Path "$env:SystemRoot\System32\drivers" (Split-Path $_.PathName -Leaf)
+                    $ver = if (Test-Path $sys) { (Get-Item $sys).VersionInfo.FileVersion } else { '?' }
+                    "$($_.Name) $($_.State) $($_.StartMode) $ver $($_.PathName)" }
+                '== McAfee/Trellix products (Uninstall registry)'
+                Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*',
+                                 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*' -ErrorAction SilentlyContinue |
+                    Where-Object { $_.DisplayName -match 'McAfee|Trellix|Endpoint Security|FireEye' } |
+                    ForEach-Object { "$($_.DisplayName) $($_.DisplayVersion)" } | Sort-Object -Unique
                 '== xclient.exe processes'; Get-CimInstance Win32_Process -Filter "Name='xclient.exe'" | ForEach-Object { "$($_.ProcessId) $($_.CommandLine)" }
                 '== OS'; (Get-CimInstance Win32_OperatingSystem | ForEach-Object { "$($_.Caption) $($_.BuildNumber)" })
             } 2>&1 | Out-File (Join-Path $xcKeep 'host_state.txt') -Encoding utf8

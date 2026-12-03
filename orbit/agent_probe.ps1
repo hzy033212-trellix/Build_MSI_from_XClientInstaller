@@ -86,6 +86,18 @@ if (Test-Path "$maDir\cmdagent.exe") {
 Report 'XClient installed' $(if (Test-Path 'C:\Program Files\Trellix\XClient\xclient.exe') { 'YES' } else { 'no' })
 $mfe = @(Get-CimInstance Win32_SystemDriver | Where-Object Name -like 'mfe*' | ForEach-Object { "$($_.Name)($($_.State))" })
 Report 'mfe* kernel drivers' $(if ($mfe) { $mfe -join ' ' } else { 'none' })
+# Each mfe* driver with its file version: an older mfehidk from another product (ENS) already loaded would
+# stop XClient's MPT 26.x from starting its event source ("Error initializing MPT events").
+Get-CimInstance Win32_SystemDriver | Where-Object Name -like 'mfe*' | ForEach-Object {
+    $sys = Join-Path "$env:SystemRoot\System32\drivers" (Split-Path $_.PathName -Leaf)
+    $ver = if (Test-Path $sys) { (Get-Item $sys).VersionInfo.FileVersion } else { 'file missing' }
+    Report "  driver $($_.Name)" "$($_.State) $($_.StartMode) $ver"
+}
+$uninst = @(Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*',
+                             'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*' -ErrorAction SilentlyContinue |
+            Where-Object { $_.DisplayName -match 'McAfee|Trellix|Endpoint Security|FireEye' } |
+            ForEach-Object { "$($_.DisplayName) $($_.DisplayVersion)" } | Sort-Object -Unique)
+Report 'Uninstall entries (mfe/ENS)' $(if ($uninst) { $uninst -join ', ' } else { 'none' })
 $av = @(Try-Get { Get-CimInstance Win32_Product -Filter "Name like '%McAfee%' or Name like '%Trellix%' or Name like '%Endpoint Security%'" | ForEach-Object Name })
 Report 'McAfee/Trellix products' $(if ($av) { $av -join ', ' } else { 'none' })
 Report 'File system filters' (Try-Get { ((& fltmc filters 2>$null) | Select-Object -Skip 3 | ForEach-Object { ($_ -split '\s+')[0] } | Where-Object { $_ }) -join ' ' })
