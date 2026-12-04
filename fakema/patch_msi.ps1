@@ -19,7 +19,11 @@ param(
     [Parameter(Mandatory)][string]$Msi,
     [Parameter(Mandatory)][string]$MxAgent,
     [Parameter(Mandatory)][string]$Out,
-    [string]$ConanHome = (Join-Path $env:USERPROFILE '.conan')
+    [string]$ConanHome = (Join-Path $env:USERPROFILE '.conan'),
+    # Test signatures put on an unsigned mxAgent.dll. Both: Test Enterprise, then Test PPL appended (as
+    # signcode_dev.cmake; passes on Windows 10/11). Enterprise: Test Enterprise only - on Windows Server 2016
+    # the appended PPL signature is the one Windows reports, and XClient's binary trust check fails there.
+    [ValidateSet('Both', 'Enterprise')][string]$MxAgentSignatures = 'Both'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -43,6 +47,8 @@ foreach ($a in 'WindowsInstaller', 'WindowsInstaller.Package', 'Compression', 'C
     Add-Type -Path (Join-Path $dtf "Microsoft.Deployment.$a.dll")
 }
 $pfx = Find-ConanFile 'UnifiedSigning' 'TrellixTestEnterprise.pfx'
+$pplPfx = Find-ConanFile 'UnifiedSigning' 'TrellixTestPPL.pfx'
+$testCert = New-Object Security.Cryptography.X509Certificates.X509Certificate2 $pfx
 $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\10.*\x64\signtool.exe" -ErrorAction SilentlyContinue |
             Sort-Object FullName | Select-Object -Last 1 -ExpandProperty FullName
 if (-not $signtool) { throw 'signtool.exe not found (Windows 10/11 SDK)' }
@@ -62,6 +68,25 @@ try {
     $src = Join-Path $work $file.SourcePath
     New-Item -ItemType Directory -Force -Path (Split-Path $src) | Out-Null
     Copy-Item $MxAgent $src
+    # Without MA, XClient checks the trust of its binaries before it starts the real-time driver event source
+    # ("Error initializing MPT events"; then only DNS events are collected and no file/process IOC matches).
+    # A local build signs mxAgent.dll as signcode_dev.cmake does; the Orbit agent's build leaves it unsigned.
+    if ((Get-AuthenticodeSignature $src).Status -eq 'NotSigned') {
+        $certs = if ($MxAgentSignatures -eq 'Both') { @($pfx, $pplPfx) } else { @($pfx) }   # primary Test Enterprise first
+        foreach ($cert in $certs) {
+            & $signtool sign /as /fd sha256 /ph /f $cert $src | Out-Host
+            if ($LASTEXITCODE -ne 0) { throw "signtool failed on mxAgent.dll with $cert ($LASTEXITCODE)" }
+        }
+        Write-Host $(if ($MxAgentSignatures -eq 'Both') { 'Signed mxAgent.dll with the Trellix Test Enterprise and Test PPL certificates' }
+                     else { 'Signed mxAgent.dll with the Trellix Test Enterprise certificate only' })
+    }
+    # Get-AuthenticodeSignature reports the primary signature on some Windows versions and the last appended
+    # one on others (Windows Server 2016: Test PPL), so accept either test certificate.
+    $testThumbprints = @($pfx, $pplPfx | ForEach-Object { (New-Object Security.Cryptography.X509Certificates.X509Certificate2 $_).Thumbprint })
+    $agentSigner = (Get-AuthenticodeSignature $src).SignerCertificate
+    if (-not $agentSigner -or $agentSigner.Thumbprint -notin $testThumbprints) {
+        throw "mxAgent.dll is not signed with the test certificates (signer: $($agentSigner.Subject))"
+    }
     Write-Host "Replacing $($file.TargetPath) in $(Split-Path $Out -Leaf) (rebuilds the cabinet, ~1 min)"
     $pkg.UpdateFiles([string[]]@('mxAgent.dll'))
     $pkg.SummaryInfo.RevisionNumber = [guid]::NewGuid().ToString('B').ToUpper()   # PackageCode
@@ -76,7 +101,13 @@ finally {
 & $signtool sign /fd sha1 /ph /f $pfx $Out | Out-Host
 if ($LASTEXITCODE -ne 0) { throw "signtool failed ($LASTEXITCODE)" }
 $sig = Get-AuthenticodeSignature $Out
-if ($sig.Status -ne 'Valid') { throw "Signature of $Out is $($sig.Status)" }
+if (-not $sig.SignerCertificate -or $sig.SignerCertificate.Thumbprint -ne $testCert.Thumbprint) {
+    throw "$Out is not signed with the test certificate $($testCert.Subject) (status $($sig.Status))"
+}
+# UnknownError: signed with the test certificate, but this host doesn't trust the Trellix test root
+# (build agents don't; test hosts install it). Any other status is a broken signature.
+if ($sig.Status -notin 'Valid', 'UnknownError') { throw "Signature of $Out is $($sig.Status): $($sig.StatusMessage)" }
+if ($sig.Status -ne 'Valid') { Write-Host "Signature: test certificate, root not trusted on this host ($($sig.StatusMessage))" }
 $sha = (Get-FileHash $Out).Hash
 "$sha  $(Split-Path $Out -Leaf)" | Set-Content "$Out.sha256"
 Write-Host "Fake-MA MSI: $Out ($([math]::Round((Get-Item $Out).Length / 1MB, 1)) MB, $($sig.SignerCertificate.Subject))"

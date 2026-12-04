@@ -108,27 +108,33 @@ build\<BuildType>\
 ## Fake-MA MSI and end-to-end test
 
 Make an MSI that is the latest Orbit build with its `mxAgent.dll` swapped for one linked against the fake MA SDK.
-You need `ARTIFACTORY_USER`/`ARTIFACTORY_TOKEN` set and win_razor with its venv next to this repo:
+It installs and runs without Trellix Agent. The Orbit job (`orbit/Windows_Test.groovy`) runs exactly this and uploads
+the output. You need `ARTIFACTORY_USER`/`ARTIFACTORY_TOKEN`, read access to XClient and ma-sdk-fake on
+github.trellix.com (`GH_USER`/`GH_TOKEN` or git's own credentials), a logged-in Conan, VS 2022 with MSVC 14.35,
+Windows SDK 10.0.22621 and the WDK:
 ```cmd
-build_fakema_latest.cmd
+build_fakema_latest.cmd -WorkDir C:\fm
 ```
 1. It finds the latest working Orbit installer build of 50.4.0. That is the highest `b<build>.<n>` in
-   `XClientInstaller-local/WIN_50.4.0` that has its msi (`lib\Artifactory.ps1`).
-2. It builds XClient against the fake MA SDK at the XClient commit that build came from
-   (`fakema\build_fake_xclient.py`). It uses win_razor's `xclient_source()` and `tools\xclient_fake_ma_build`, and
-   skips the build if that commit is already built in `C:\razor-ci\xclient_fake_ma`.
-3. It downloads that Orbit msi into `reference\` and runs `fakema\patch_msi.ps1`. That script replaces
+   `XClientInstaller-local/WIN_50.4.0` that has its msi. Its console log names the XCBins build it packaged, and
+   that build's log names the XClient commit (`lib\Artifactory.ps1`).
+2. It builds XClient against the fake MA SDK at that commit (`fakema\Build-FakeXClient.ps1`). That script
+   downloads CMake 3.25.3, Strawberry Perl and Node 0.12.18 into `<WorkDir>\tools` if needed, uses its own Conan
+   home in `<WorkDir>\conan` (the fake replaces `ma-sdk` in the cache) and runs `fakema\build\build.cmd`
+   (xclient_win_razor's `tools\fakema\build`). Logs: `fakema\build\logs`.
+3. It downloads that Orbit msi and runs `fakema\patch_msi.ps1`. That script replaces
    `mxAgent.dll` in the embedded cabinet with WiX DTF, gives the MSI a new PackageCode and signs it with the test
    certificate. Output: `build\RelWithDebInfo-fakema\output\xclient_fakema_<version>_x64.msi`.
 4. It compares the result with the Orbit msi and fails unless `mxAgent.dll` is the only payload file that differs.
+5. It writes `source.json` next to the msi: the Orbit msi, XCBins build, XClient and ma-sdk-fake commits.
 
 Options:
-- `-Version 50.4.0.127` pins a build.
+- `-Version 50.4.0.292` pins a build.
 - `-Release 50.5.0` picks the latest build of another release.
-- `-Force` rebuilds the fake XClient.
-- `-WinRazor <path>` points at a different win_razor checkout.
+- `-WorkDir <short path>` is the fake XClient build folder (default `C:\fm`).
+- `-MaSdkFakeRepo <url>` / `-MaSdkFakeRef <branch or commit>` choose the fake MA SDK.
 
-Exit code is 0 on success, 1 on failure. A run takes about 3 minutes when the fake XClient is already built.
+Exit code is 0 on success, 1 on failure. 
 
 The MSI is patched rather than rebuilt from XClientInstaller source. Its Conan dependencies (`XClientBinaries`,
 `Audits`, `UnifiedEdr`, ...) are published under one tag per release, so a local build takes whatever was published
@@ -145,6 +151,30 @@ To remove a leftover key by hand: `powershell -ExecutionPolicy Bypass -File e2e\
 removes the marked fake key, never a real MA key.
 
 Details, design choices and problems solved: [FAKE_MA_MSI.md](FAKE_MA_MSI.md).
+
+### All tests, in the Orbit job (`RUN_TESTS`)
+
+`xclient_win_razor/` is a vendored copy of github.com/hzy033212-trellix/xclient_win_razor (commit `c451de4`, plain
+copy) with one addition, `run_tests.ps1 -IgnoreMA` (commit `bfce7fb`): Orbit agents come with an ePO-managed Trellix
+Agent, which the fake-MA XClient never uses, so it is left installed and untouched.
+
+With the job parameter **RUN_TESTS** (default off), after the MSI is built and checked,
+`orbit/run_xclient_tests.ps1` runs `xclient_win_razor\setup.ps1 -TestsOnly` (Python, Git, venv under `E:\nwr`)
+and `run_tests.ps1 -Msi <the new msi> -IgnoreMA -Tests <TESTS>` on the agent, about 75 minutes for all tests.
+Test failures make the build UNSTABLE; the MSI is uploaded either way and the zip gets `test_logs/` (junit.xml,
+pytest.log, install logs, audit results). **TESTS** selects tests, e.g.
+`tests/test_ioc_alerts/test_ioc_process.py` for a quick check.
+
+The same on any host (Administrator, `ARTIFACTORY_USER`/`ARTIFACTORY_TOKEN` set):
+`powershell -ExecutionPolicy Bypass -File orbit\run_xclient_tests.ps1 -OutDir <folder with the msi>`. It passes
+`-IgnoreMA` only when a real MA is installed; without one, `run_tests.ps1` adds its fake MA key as usual.
+
+To take it out again: leave RUN_TESTS off, or revert the commits that add it (`git revert` the RUN_TESTS commit,
+`bfce7fb` and `c451de4`).
+
+The **RUN_AGENT_PROBE** parameter (default off) runs `orbit/agent_probe.ps1` first: a read-only report of the agent
+(admin rights, session, OS, signing options, test roots, MA and other security software, pending reboot, disk,
+network), shipped as `agent_probe.txt` in the zip.
 
 ## Notes
 

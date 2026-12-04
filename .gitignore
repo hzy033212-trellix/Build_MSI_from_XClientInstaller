@@ -11,3 +11,7 @@ reference/
 build_fakema_latest.log
 __pycache__/
 *.pyc
+!fakema/build/
+fakema/build/logs/
+!xclient_win_razor/tools/fakema/build/
+xclient_win_razor/tools/fakema/build/logs/
